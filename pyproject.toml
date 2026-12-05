@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ncmtp"
+version = "0.1.0"
+description = "Toki Pona Next-Concept Modeling and Concept-Communicating Agents"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "omegaconf>=2.3",
+    "hydra-core>=1.3",
+    "pyyaml>=6.0",
+    "regex>=2023.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+train = [
+    "torch>=2.4",
+    "transformers>=4.51",
+    "huggingface_hub>=0.25",
+    "datasets>=2.20",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "third_party/ncm"]
