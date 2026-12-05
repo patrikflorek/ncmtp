@@ -233,7 +233,7 @@ class TokiPonaTokenizer(Tokenizer):
         """Decode token IDs back into natural Toki Pona text."""
         parts: list[str] = []
         no_space_before_punct = {".", ",", ":", "?", "!", ")", ";"}
-        no_space_after = {'"', "(", "\n"}
+        in_quote = False
 
         for idx in ids:
             if idx not in self.id_to_token:
@@ -246,8 +246,28 @@ class TokiPonaTokenizer(Tokenizer):
             if tok.startswith("##"):
                 # Continuation syllable: attach directly
                 parts.append(tok[2:])
+            elif tok == '"':
+                # Distinguish opening quote from closing quote
+                if not in_quote:
+                    # Opening quote: leading space (unless at start or after \n/()
+                    if not parts or parts[-1] in {"(", "\n"}:
+                        parts.append('"')
+                    else:
+                        parts.append(' "')
+                    in_quote = True
+                else:
+                    # Closing quote: attach directly to preceding text (no space)
+                    parts.append('"')
+                    in_quote = False
+            elif tok == "(":
+                if not parts or parts[-1] in {"\n", '"'}:
+                    parts.append("(")
+                else:
+                    parts.append(" (")
             elif (
-                tok in no_space_before_punct or not parts or parts[-1] in no_space_after
+                tok in no_space_before_punct
+                or not parts
+                or parts[-1] in {'"', "(", "\n"}
             ):
                 parts.append(tok)
             elif tok == "\n":
