@@ -1,0 +1,287 @@
+---
+agent: devin-local
+session: notch-eggplant
+created: 2026-12-05T13:59:21Z
+---
+# Toki Pona NCM: Concept-Communicating Evolutionary Agents Master Plan
+
+A modular, hardware-agnostic, pair-programming roadmap for building a strict Toki Pona Next-Concept Model (NCM) and progressively evolving it into multi-channel, concept-communicating agents with a live Toki Pona wiretap, base preference optimization, resting-phase LoRA consolidation with frozen-base dreaming, and genetic LoRA mating.
+
+## 0. Pair-Programming Workflow & Session Cadence
+
+This project will be built **strictly pair-programming style**, one small, transparent step at a time so every concept, tensor shape, and design decision is completely clear before moving forward:
+
+1. **Concept & Design First:** Before writing each module, briefly explain *what* it does, *why* it is structured this way, and any subtle math/engineering traps.
+2. **One Focused Unit at a Time:** Implement one small, self-contained unit (typically a single file + its focused unit test) rather than batching large multi-file drops.
+3. **Interactive Walkthrough & Verification:** Run the unit test / smoke check together, inspect outputs (e.g., token IDs, tensor shapes, decoded Toki Pona), and explain any non-obvious lines.
+4. **Explicit Checkpoint Before Continuing:** Pause after each step for questions, experiments, or pivots before advancing to the next step.
+
+### Planned Pair-Programming Session Map (Starting Order)
+- **Session 1 (Repo & Upstream Inspection):** Initialize repo structure, vendor `HazyResearch/ncm`, inspect `tokenization/tokenizer.py`, `utils/registry.py`, `models/quant.py`, and apply PR #27 / PR #33 fixes together.
+- **Session 2 (Lexicon & Strict Pre-Tokenizer):** Design `configs/lexicon/v1.json` (`pu + ku suli + ku lili`), write `TokiPonaTokenizer` (word + 92 initial + 82 continuation syllables), and verify 100% lossless round-trip tests.
+- **Session 3 (Deterministic Validator):** Build `validator.py` (phonotactics + Toki Pona grammar checks) and test edge cases together.
+- **Session 4 (Presets & Fairy-Tale Data Pipeline):** Build `small/medium/large` config presets, translation prompt + validator auto-repair gate, and `tale_family_id` splitter on a small pilot batch of tales.
+- **Session 5 (AR Reference Baseline):** Build and run a tiny smoke-test + real Toki Pona AR LM evaluator.
+- **Session 6+:** Proceed phase-by-phase through Stage-1 VQ-VAE → Stage-2A Base NCM → Abstract Environment & Stage-2B Holistic Core → Concept Channel & Wiretap → Base Preference Optimization → Resting LoRA, Frozen-Base Dreaming & Genetic Mating.
+
+---
+
+## 1. System Vision & Pivot-Ready Architecture
+
+This project builds a complete, modular stack for **Toki Pona Next-Concept Modeling (NCM)** culminating in **multi-channel, actuator-capable, concept-communicating agents** that self-improve via **resting-phase PEFT (LoRA)**, **frozen-base dreaming**, **preference optimization**, and **genetic LoRA mating**—while remaining **100% wiretappable into readable Toki Pona** at every layer.
+
+### Core Architectural Invariants (Why Everything Stays Compatible)
+1. **One permanently frozen Stage-1 Toki Pona VQ-VAE (`tokenizer.pt`):** Shared across all channels, all agents, and all evolutionary generations. Anchors every latent concept to Toki Pona and guarantees a permanent experimenter wiretap.
+2. **Typed event-packet prefix interface from Day 1:** Every input chunk entering Stage 2 carries `(channel_id, source_id, time_id, concept_latents)` and runs with `query_level0: true`. Fairy tales, instruct dialogues, and multi-channel embodied environments all use the **exact same tensor contract**—zero weight-shape surgery when pivoting between phases.
+3. **Upstream `HazyResearch/ncm` vendored cleanly as a dependency:** Upstream ships model/inference/eval code (`models/`, `tokenization/`, `utils/`) but **no training code** (issues `#2`, `#10`, `#30`). Keeping it isolated lets you build swappable project modules around it and pivot any layer (environment, PEFT strategy, sensor encoders, alignment loss) independently.
+
+### Recommended Repository Layout
+
+```text
+ncmtp/
+├── third_party/ncm/            # Vendored HazyResearch/ncm (apply upstream PR #27 & #33 fixes)
+├── configs/
+│   ├── presets/                # small.yaml (8-12GB), medium.yaml (16-24GB), large.yaml (40-80GB)
+│   ├── lexicon/                # Versioned Toki Pona lexicon (pu + ku suli + ku lili)
+│   └── stages/                 # stage1_vqvae.yaml, stage2a_stories.yaml, stage2b_core.yaml, dpo.yaml, evolution.yaml
+├── src/
+│   ├── tokenizer/              # Strict Toki Pona word+syllable Tokenizer + phonotactic/grammar validator
+│   ├── data/                   # Fairy-tale scraper/loader, LLM translator + validator gate, family splitter, shards
+│   ├── codec/                  # Stage-1 VQ-VAE training loop (k-means init, warmup-capped dead-code restarts)
+│   ├── model/                  # Typed-packet NextConceptTransformer wrapper, actuator router, LoRALinear
+│   ├── train/                  # Stage-2A/2B trainer, AR reference LM trainer, DPO/KTO/GRPO trainer
+│   ├── env/                    # Abstract EnvironmentAdapter, ChannelPacket, ActuatorCommand, round-trip verifier
+│   ├── agents/                 # Multi-agent concept loop, resting-phase PEFT + frozen-base dreaming, GA LoRA mating
+│   └── wiretap/                # Live concept-to-Toki-Pona decoder, trajectory visualizer, KL/grammar drift monitor
+└── tests/                      # Tokenizer round-trip, validator, action schema, LoRA SVD/FA mating, shape tests
+```
+
+### Upstream Patches to Apply Immediately After Cloning `HazyResearch/ncm`
+- **PR #27 / Issue #16:** Fix `_restart_dead_codes` EMA scaling in `models/quant.py` (otherwise restarted codes stay oversized and die again) and cap restarts to early warmup steps.
+- **PR #33:** Guard all-pad prefix masks against SDPA NaNs in `models/common.py`.
+- **Registry hook:** Register `"tokipona": "src.tokenizer.tokipona_tokenizer.TokiPonaTokenizer"` in `utils/registry.py`.
+
+---
+
+## 2. Hardware-Agnostic Scale Presets
+
+Design every script to read a single preset YAML so the exact same pipeline runs on a consumer GPU or scales seamlessly to cloud hardware.
+
+| Parameter | Preset S (MVP / 8–12 GB VRAM) | Preset M (Recommended / 16–24 GB VRAM) | Preset L (High-Scale / 40–80 GB VRAM) |
+|---|---|---|---|
+| **Fairy-tale Train / Val / Test tokens** | 2.5M / 150k / 150k | 12M / 500k / 500k | 38M / 1M / 1M |
+| **Fairy tales (avg ~2.5k TP tokens)** | ~1,000 / 60 / 60 | ~4,800 / 200 / 200 | ~15,200 / 400 / 400 |
+| **Packet `context_length` ($L$)** | 64 *(or 128)* | 64 *(or 128)* | 128 *(or 256)* |
+| **Hierarchy `manual_levels`** | `[1,4,8,12,16,24,32,44,56,64]` (10 lvl) | `[1,4,8,12,16,24,32,44,56,64]` or 12 lvl | `[1,8,16,24,32,40,52,64,76,92,108,128]` (12 lvl) |
+| **Stage-1 VQ-VAE (`n_layers` / `embed_dim`)** | 4 / 256 | 6 / 384 | 6 / 384 |
+| **Codebook `vqvae_vocab_size` per level** | 256 | 512 | 512–1,024 |
+| **Stage-2 Generator (`n_layer` / `n_head` / `n_embd`)** | 6 / 6 / 384 (~15M) | 8–10 / 8 / 512 (~35–50M) | 12 / 12 / 768 (~85M) |
+| **Multi-channel `prefix_len` ($P$)** | 256 | 512 | 512–1,024 |
+| **Agent LoRA rank (`r`)** | 8 (~0.5–1 MB) | 16 (~1.5–3 MB) | 16–32 (~3–6 MB) |
+| **Precision / Attention** | BF16 + SDPA / FlexAttention | BF16 + FlexAttention | BF16 + FlexAttention |
+
+*Tip:* Choosing **`context_length = 64`** for Presets S & M lets one unified VQ-VAE handle both fairy-tale paragraphs (64 Toki Pona tokens ≈ 4–5 sentences) and environment sensory/action packets (2–4 sentences) with minimal padding waste.
+
+---
+
+## 3. Phase 1 — Strict Toki Pona Lexicon, Pre-Tokenizer & Validator
+
+### 3.1 Versioned Lexicon Manifest (`configs/lexicon/v1.json`)
+- Include **`pu` (120) + `ku suli` (~17) + curated `ku lili` / `nimi sin` (~20–35)** = **~155–175 allowed words**.
+- Freeze the manifest version before Stage-1 training (any lexicon change requires retraining `tokenizer.pt`).
+
+### 3.2 Lossless Word + Syllable Pre-Tokenizer (~340–370 tokens)
+Subclass `tokenization.tokenizer.Tokenizer` (following `tokenization/sudoku_tokenizer.py`) implementing `encode`, `decode`, and `from_config`:
+1. **Whole-word tokens (~155–175 IDs):** Every word in `v1.json`, decoded with a leading space (except at sequence start or after `\n` / opening quote).
+2. **Proper-noun initial syllables (92 IDs):** Capitalized legal Toki Pona first syllables `(C)V(n)` excluding illegal `Ji`, `Ti`, `Wo`, `Wu` ($46 \times 2 = 92$). Decoded with a leading space.
+3. **Proper-noun continuation syllables (82 IDs):** Lowercase `##CV` and `##CVn` ($41 \times 2 = 82$; no vowel-initial continuation because Toki Pona forbids hiatus). Decoded attached to the previous token with **no space**, preventing collisions with word tokens like `ma`, `li`, `la`, `pi`, `kon`, `lon`.
+4. **Punctuation & formatting (~12 IDs):** `.`, `,`, `:`, `?`, `!`, `"`, `(`, `)`, `-`, `\n`. **No digit tokens**—normalize all numbers to Toki Pona words (`wan`, `tu`, `luka`, `mute`, `ale`).
+5. **Special tokens (2 IDs):** `PAD` and `EOS`.
+
+### 3.3 Deterministic Toki Pona Validator (`src/tokenizer/validator.py`)
+Build this alongside the tokenizer—it is reused in **four places** (fairy-tale translation gate, environment action gate, frozen-base dream filter, and evolutionary wiretap fitness gate):
+- **Phonotactic check:** Every lowercase word is in `v1.json`; every capitalized word syllabifies cleanly into `[InitSyl] + [ContSyl]*` with no `ji/ti/wo/wu`, no `nn/nm`, and no vowel clusters.
+- **Rule-based grammar check:** Reject/flag `mi li` / `sina li` (when sole subject), single-word `pi` phrases, untranslated digits/foreign tokens, empty clauses, or degenerate repetition loops.
+- **Lossless round-trip check:** `decode(encode(text)) == normalize(text)` with zero `<unk>`.
+
+---
+
+## 4. Phase 2 — World Fairy-Tale Dataset & Reference AR Evaluator
+
+### 4.1 Source Collection (Ancient to Modern)
+- Collect clean public-domain & open-licensed tales: Aesop's Fables, Panchatantra, Arabian Nights, Brothers Grimm, Hans Christian Andersen, Charles Perrault, Andrew Lang's 12 Fairy Books, Afanasyev's Russian tales, Japanese/Chinese/Celtic/Norse/African/Indigenous folk collections (Project Gutenberg, Wikisource, Sacred-Texts), plus optional CC-BY modern stories (e.g., StoryWeaver) for Preset L.
+- Tag every story with `(story_id, tale_family_id, region, era, source_license)` so variants of the same folktale (e.g., Grimm vs. Perrault Cinderella) share one `tale_family_id`.
+
+### 4.2 Guided Translation & Verification Pipeline (`src/data/translate.py`)
+1. **Prompt design:** Provide the translator LLM with the exact `v1.json` word list, a canonical fairy-tale concept glossary (*king* → `jan lawa suli`, *dragon* → `akesi suli seli`, *forest* → `ma kasi suli`, etc.), explicit Toki Pona grammar rules, tokiponization rules for character/place names, and 3–5 high-quality human Toki Pona exemplars.
+2. **Validator gate + auto-repair loop:** Run every translated paragraph through `validator.py`. On failure, feed the exact invalid words/grammar errors back to the translator for up to 2–3 repair retries; discard paragraphs that still fail.
+3. **Semantic spot-check:** Back-translate a random 2–5% sample into English and score semantic similarity (catches valid-syntax Toki Pona gibberish).
+4. **Deduplication & Family-Level Split:** Deduplicate near-identical translations, then split strictly by `tale_family_id` into Train / Val / Test. Manually review/edit ~20–50 Test tales to form a **gold human-checked evaluation set**.
+
+### 4.3 Train the Matched Reference AR LM (`src/train/train_ar_baseline.py`)
+- Upstream `evaluate.py` uses `gpt2-large` for Gen. PPL, which **cannot score Toki Pona**.
+- Train a small standard causal Transformer LM (same parameter budget as Preset S/M Generator, same strict ~350-token tokenizer, exact same Train/Val/Test split).
+- This reference AR model serves as both:
+  1. Your **Gen. PPL judge** for all Stage-2 NCM samples, and
+  2. Your **quality & wall-clock latency baseline** (AR vs. NCM).
+
+---
+
+## 5. Phase 3 — Stage-1 Frozen Multiscale Concept Codec (`tokenizer.pt`)
+
+### 5.1 Pre-Freeze Domain Coverage Rule
+Because changing `tokenizer.pt` invalidates every downstream Stage-2 checkpoint:
+- Before freezing your final `tokenizer.pt`, draft your canonical Toki Pona sensory narration & action templates (Section 7.1) and **mix ~10–20% environment-style Toki Pona passages alongside your fairy tales** in Stage-1 training (or confirm >97% reconstruction on held-out environment text before freezing).
+
+### 5.2 Stage-1 Training Recipe (`src/codec/train_vqvae.py`)
+Grounded in `HazyResearch/ncm` (`models/vqvae.py`, `models/quant.py`) and `janlu89/ncm-12gb` findings:
+- **Architecture:** `MultiscaleResidualVectorQuantizer`, `use_qk_norm: true`, `pre_quant_groupnorm: 8`, `quant_resi: {enabled: true, ratio: 0.5}`, `dropout: 0.25–0.3`, `aux.fine_drop: {prob: 0.5–0.65, min_keep: 1}` (strong nested dropout forces mid-levels `0..4` to hold clear propositional meaning for inter-agent communication).
+- **K-means codebook initialization:** Encode an initial buffer of real training windows through the untrained encoder and initialize every level's codebook via k-means before gradient steps (dramatically improves downstream Gen. PPL vs. random init).
+- **Dead-code restarts:** Use the PR #27 EMA fix and restrict dead-code restarts to the **first ~10–20% warmup steps only** (late restarts destabilize codebooks).
+- **Random-offset windowing & multi-epoch exposure:** Train for 20–50 epochs with random starting offsets in stories so EMA codebooks stabilize without collapsing.
+
+### 5.3 Stage-1 Go/No-Go Gate (Before Freezing `tokenizer.pt`)
+- Held-out token reconstruction accuracy **≥ 97%** on both Val fairy tales and Val environment templates.
+- Healthy codebook utilization across all levels (no collapsed levels; check per-level perplexity).
+- Manual inspection via `VQVAE.reconstruct_multiscales()`: mid-level decodings (levels `0..3` / `0..4`) must preserve core semantic actors and actions in readable Toki Pona.
+- Once passed, **freeze `tokenizer.pt` permanently**.
+
+---
+
+## 6. Phase 4 — Stage-2A Base Toki Pona NCM (Pivot-Ready Packet Core)
+
+### 6.1 Typed-Packet Wrapper Around `NextConceptTransformer` (`src/model/agent_ncm.py`)
+Design the Stage-2 generator once so Stages 2A, 2B, DPO, and LoRA evolution share one exact weight layout:
+- **Conditional mode from Day 1:** `query_level0: true`, `attn_pattern: block_diagonal`, `use_rope: true`, `use_qk_norm: true`, `use_level_encoding: true`, `tie_heads_to_codebook: true`, fixed target `prefix_len`.
+- **Concept-prefix input (NOT `raw_token_prefix`):** Every prefix packet is a VQ-VAE concept representation (`z_hat` or coarse-level `z_hat_k` in `embed_dim`), projected via `self.transformer.wte` and summed with factorized metadata embeddings:
+  $$h = \text{wte}(z_{\text{packet}}) + E_{\text{channel}}(\text{channel\_id}) + E_{\text{source}}(\text{epistemic\_role}, \text{entity\_slot}) + E_{\text{time}}(\Delta t)$$
+  - Keeping channel/source metadata out-of-band prevents cross-channel prompt injection/spoofing and keeps the VQ-VAE pure Toki Pona.
+- **Actuator routing head (`actuator_head`):** Small linear/MLP head over the pooled prefix representation predicting the active output channel/actuator bitmask (`STORY_CONT`, `INTERNAL_THOUGHT`, `AGENT_CONCEPT_OUT`, `ACTUATOR_*`, `NOOP`). Inactive during Stage 2A (or trivially predicts `STORY_CONT`), activated in Stage 2B.
+
+### 6.2 Stage-2A Training Recipe (`src/train/train_generator.py`)
+- **Fairy-tale conditioning:** Encode previous story paragraph(s) with frozen `tokenizer.pt` (randomly sampling full or coarse prefix depth `k` so the model becomes fluent reading compressed concept prefixes!) tagged `(channel=STORY, source=NARRATOR, dt)`, and predict the next paragraph's full concept hierarchy.
+- **Conditioning-code corruption:** Corrupt ~50% of teacher-forced conditioning codes during training (`c = 0.5`, validated in `janlu89/ncm-12gb`), cosine LR schedule (peak `~1e-3` for Preset S/M, `3e-4–6e-4` for Preset L), weight decay `0.1`, and maintain **EMA weights**.
+- **Train for 5–15 epochs** monitoring held-out per-level cross-entropy, AR-LM Gen. PPL, Toki Pona validator pass rate, and n-gram overlap vs. Train (memorization guard).
+
+---
+
+## 7. Phase 5 — Abstract Environment Interface & Teacher-Distilled Holistic Core (Stage 2B)
+
+### 7.1 Abstract Environment & Channel Contract (`src/env/protocol.py`)
+Define clean interfaces so you can later plug in a symbolic gridworld, Crafter/Minecraft, 2D/3D physics sim, or real hardware without touching the core agent:
+- **`ChannelType` enum:** `SIGHT`, `HEARING`, `TOUCH`, `PROPRIOCEPTION`, `AGENT_CONCEPT_IN`, `INTERNAL_THOUGHT`, `OWN_PAST_ACTION`, `ENV_FEEDBACK`.
+- **`SourceSpec`:** `(epistemic_role ∈ {SELF, OTHER_AGENT, HUMAN, ENV_OBJECT, UNKNOWN}, dynamic_entity_slot ∈ 0..31)`.
+- **`ChannelPacket`:** `(channel, source, timestamp, toki_pona_text | concept_codes, level_depth)`.
+- **`ActuatorCommand`:** `(actuator_id, target_recipient_or_entity, toki_pona_payload)`.
+- **`EnvironmentAdapter` ABC:** `reset() -> list[ChannelPacket]`, `step(agent_actions) -> (next_packets, rewards, done, info)`.
+- **Event-driven & memory-compressed prefix manager:**
+  - Emit sensory packets only on state change (delta updates) to save context budget.
+  - Keep the most recent 2–4 ticks at full/mid concept depth and **drop fine levels (keeping coarse levels `0..2`) on older ticks** for native NCM episodic memory compression.
+
+### 7.2 Canonical Toki Pona Action Schema & Round-Trip Verifier
+- **Free-form Toki Pona** for `INTERNAL_THOUGHT` and `AGENT_CONCEPT_OUT`.
+- **Canonical, unambiguous Toki Pona** for physical `ACTUATOR` commands.
+- **Hard unit-test gate on every teacher episode:**
+  `teacher_action -> Toki Pona -> strict_tokenizer -> env_action_parser == teacher_action` (require ~100% round-trip accuracy before saving to the training shard).
+
+### 7.3 Teacher Distillation, World-Model Loss & Interactive DAgger
+1. **Teacher rollouts (Stage 2B SFT):** Run an advanced teacher model in your chosen `EnvironmentAdapter` (start with ~2,000–5,000 episodes / ~50k–150k ticks for MVP; scale to ~10k–25k episodes; hold out unseen layouts/tasks for Val & Test). Translate sensory streams, teacher reasoning, and actions into validated Toki Pona → encode via frozen `tokenizer.pt`.
+2. **Multi-objective training on the Holistic Core (full fine-tuning recommended for S/M):**
+   - **Policy + Thought loss:** Predict `actuator_head` bitmask + concept hierarchies for `INTERNAL_THOUGHT`, `AGENT_CONCEPT_OUT`, and active `ACTUATOR` streams.
+   - **Auxiliary World-Model loss:** Predict next-tick sensory concept packets `(obs_t, action_t -> obs_{t+1})` in concept space so the core internalizes physical causality and object manipulation.
+3. **Interactive DAgger (Stage 2C):** Roll out the student NCM core in the environment; whenever it stalls or errs, query the teacher for recovery actions *from the student's actual state*, translate & verify, and mix back into training to eliminate covariate shift.
+
+---
+
+## 8. Phase 6 — Multi-Agent Concept Communication & Live Wiretap
+
+### 8.1 Direct Concept-to-Concept Agent Channel (`src/agents/runtime.py`)
+- **Human ↔ Agent:** Toki Pona text ↔ frozen `tokenizer.pt` encode/decode.
+- **Agent A → Agent B:** Agent A generates levels `0..k` (configurable bandwidth, e.g., `k = 3` or `4` → coarse-to-mid semantic sketch) and emits `(codes_0..k, z_hat_k)` straight into Agent B's `AGENT_CONCEPT_IN` packet stream (`source=(OTHER_AGENT, agent_A_slot)`). **No text decoding or re-encoding occurs on the agent loop.**
+- Support both hard discrete codes (`codes_0..k`) and soft-decision concept vectors (`soft_decisions=True`) as a config flag.
+
+### 8.2 Passive Experimenter Wiretap (`src/wiretap/monitor.py`)
+- Taps every agent's `INTERNAL_THOUGHT`, `AGENT_CONCEPT_OUT`, and `ACTUATOR` latents (`z_hat_k`) out-of-band:
+  - **Real-time decode:** `pre_tokenizer.decode(vqvae.decoder(z_hat_k).argmax(-1))`.
+  - **Optional offline polish:** Run the remaining refinement levels `k+1..K` on a sidecar copy whenever full prose is wanted.
+  - **Automated integrity telemetry:** Tracks Toki Pona validator pass rate and per-level KL divergence vs. the base Toki Pona prior to detect semantic/steganographic drift immediately.
+
+---
+
+## 9. Phase 7 — Base Model Preference Optimization (DPO / KTO / GRPO)
+
+Because NCM provides **exact single-pass factorized log-probabilities** across all levels, align the Holistic Core Base Model to your behavioral preferences before spawning agent populations (and optionally between evolutionary epochs):
+
+1. **Per-level normalized log-probability objective (`src/train/train_preference.py`):**
+   $$\log \tilde{p}_\theta(c, a \mid x) = \lambda_a \log p_\theta(a \mid x) + \sum_{k=0}^{K-1} w_k \cdot \frac{1}{L_k} \sum_{j=1}^{L_k} \log p_\theta\!\left(c^{(k)}_j \,\middle|\, c^{(<k)}, x\right)$$
+   - Normalizing by `1/L_k` prevents fine surface-wording levels from drowning out coarse behavioral/intent levels.
+   - Weight `0..4` + `actuator_head` higher to steer decisions/ethics/cooperation; weight `5..K-1` to steer Toki Pona style.
+   - Disable conditioning-code corruption during log-prob scoring so $p_\theta$ and $p_{\text{ref}}$ see identical clean teacher-forced inputs.
+   - Keep `tokenizer.pt` permanently frozen.
+2. **Supported feedback modes:**
+   - **DPO / SimPO:** Paired `(chosen, rejected)` rollouts ranked by experimenter (via wiretap) or automated rubric.
+   - **KTO:** Unpaired thumbs-up / thumbs-down flags during live observation.
+   - **GRPO:** Group of $G$ parallel NCM rollouts scored by environment reward + Toki Pona wiretap score.
+3. **Clean integration with LoRA populations:** Merge alignment updates into `generator_base.pt` *between* evolutionary epochs so all subsequent agents inherit the updated base disposition cleanly.
+
+---
+
+## 10. Phase 8 — Resting-Phase PEFT, Frozen-Base Dreaming & Genetic LoRA Mating
+
+### 10.1 Minimal Native PyTorch `LoRALinear` (`src/model/lora.py`)
+- Wrap `attn.c_attn`, `attn.c_proj`, `mlp.c_fc`/`w_gate`/`w_up`, `mlp.c_proj` (optionally `transformer.wte`) inside `NextConceptTransformer`.
+- Keep `tokenizer.pt` and `lm_heads` (`_TiedCodebookHead`) **frozen** to anchor every evolved agent to the Toki Pona codebook.
+- Support switching between **two mating-compatible parameterizations** via config:
+  - **Standard LoRA (`(B, A)` trainable):** Best expressivity; mated in $\Delta W$ space via SVD.
+  - **Shared-`A` LoRA-FA (`A` frozen and shared across the population, only `B` trainable):** Halves adapter size and makes $\Delta W$ strictly linear in `B` for zero-SVD crossover.
+
+### 10.2 Awake / Resting (Sleep) Loop (`src/agents/sleep_cycle.py`)
+- **Awake phase:** Agents act and exchange concepts in multi-agent environment episodes, recording `(prefix_packets, thought, actions, outcome_reward)` in a per-agent episodic buffer.
+- **Resting phase (Per-Agent LoRA Consolidation):**
+  1. **Learning signal:** Outcome-filtered / advantage-weighted SFT or per-agent **DPO** (pairing that agent's high-reward vs. low-reward awake trajectories).
+  2. **Anti-forgetting & wiretap anchor (no stored base dataset needed!):**
+     - **Context-seeded frozen-base dreaming:** Run the agent's awake sensory prefixes with **LoRA OFF (`scale=0`)** through the frozen base core to generate canonical Toki Pona thoughts/actions (optionally filtered by `validator.py`) and mix 10–20% into resting batches.
+     - **Direct logit KL anchoring:** Add $\beta \, D_{\text{KL}}(p_{\text{LoRA}} \,\|\, p_{\text{base}})$ using the LoRA-OFF forward pass on the awake batch.
+  3. **Norm regularization:** Weight decay + Frobenius norm clamp on $\|\Delta W\|_F$ so one unusual session cannot corrupt an adapter before mating.
+
+### 10.3 Genetic LoRA Mating & Selection (`src/agents/evolution.py`)
+- **Never average or splice `A` and `B` independently** (rotational non-uniqueness creates destructive $B_1 A_2 + B_2 A_1$ cross-terms).
+- **Supported crossover operators:**
+  - **Mode A ($\Delta W$-space + SVD):** Materialize $\Delta W_1 = B_1 A_1$, $\Delta W_2 = B_2 A_2$ → apply **TIES / DARE-TIES**, weighted SLERP, or **module/block-wise crossover** (e.g., Attention from Parent 1 + MLP from Parent 2) + optional small low-rank mutation → truncated SVD back to rank $r$ ($B = U_r \sqrt{\Sigma_r}, A = \sqrt{\Sigma_r} V_r^T$).
+  - **Mode B (LoRA-FA shared frozen `A`):** Direct linear crossover / TIES / mutation on `B` matrices.
+- **Fitness & Wiretap Integrity Gate:**
+  - `fitness = task_score - penalty_if_wiretap_fails` (automatically checks decoded Toki Pona lexicon/grammar validity + KL bound against the base model; rejects steganographic mutants).
+  - Evaluate offspring **both zero-shot and after 1 short maturation sleep** to account for merge shock and confirm genuine skill recombination.
+
+---
+
+## 11. Verification Plan & Go/No-Go Milestones
+
+Every phase must pass its automated verification gate before proceeding:
+
+1. **Phase 1 Gate (Tokenizer & Validator):**
+   - `pytest tests/test_tokenizer.py tests/test_validator.py`: 100% exact round-trip across all lexicon words, legal proper nouns, punctuation, and edge cases; 100% rejection of illegal syllables (`ji/ti/wo/wu`, `nn/nm`, hiatus) and grammar errors (`mi li`, bare `pi`).
+2. **Phase 2 Gate (Fairy-Tale Corpus & AR Baseline):**
+   - Zero `tale_family_id` overlap across Train/Val/Test; 100% validator pass rate; back-translation spot-check passes; Reference AR LM converges cleanly on Val/Test.
+3. **Phase 3 Gate (Stage-1 Frozen Codec):**
+   - Val token reconstruction accuracy ≥ 97% on fairy tales *and* environment templates; zero collapsed codebook levels; `reconstruct_multiscales` mid-level (`0..4`) decodings preserve core semantics.
+4. **Phase 4 Gate (Stage-2A Base NCM):**
+   - Coarse-to-fine trajectories (`generate.py --trajectory`) produce coherent Toki Pona stories; AR-LM Gen. PPL competitive with matched AR baseline at 5–20× lower wall-clock latency; n-gram memorization rate stays low on Val prompts.
+5. **Phase 5 Gate (Embodied Core & Action Round-Trip):**
+   - 100% round-trip accuracy on canonical Toki Pona action schema; DAgger rollouts show steady task success improvement on held-out unseen layouts; world-model auxiliary head predicts next-tick sensory changes above persistence baseline.
+6. **Phase 6 Gate (Concept Channel & Wiretap):**
+   - Multi-agent tasks succeed using direct coarse concept exchange (`levels 0..k`) without text decoding; experimenter wiretap accurately mirrors agent actions and intentions.
+7. **Phase 7 Gate (Preference Optimization):**
+   - Held-out preference win-rate increases on targeted behaviors without degrading Toki Pona validator pass rate or base task competence.
+8. **Phase 8 Gate (Sleep PEFT & Genetic Mating):**
+   - Unit test verifies $\Delta W$-SVD / LoRA-FA merging has zero cross-term error; resting phase improves awake task score while frozen-base dreaming + KL keeps Toki Pona fluency stable; mated offspring (after maturation sleep) retain or combine parent skills across ≥ 5 generations without wiretap drift.
+
+---
+
+## 12. Built-In Pivot Points (Adapting to Emergent Discoveries)
+
+Because each layer communicates through a clean contract, you can pivot mid-project without discarding prior work:
+- **Pivot to real raw sensors (vision/audio/motor):** Keep frozen `tokenizer.pt` and the Holistic Core; swap `ChannelPacket` producers from Toki-Pona text narrators to modality encoders projected into `n_embd` (or vision-to-Toki-Pona-concept adapters).
+- **Pivot environments (gridworld → physics sim → real robotics):** Implement a new `EnvironmentAdapter` + canonical action parser; reuse Stages 1, 2A, wiretap, DPO, and evolution code unchanged.
+- **Pivot compute tier:** Switch `configs/presets/{small,medium,large}.yaml`; same data shards and code run identically.
+- **Pivot alignment / evolution strategy:** Swap DPO ↔ KTO ↔ GRPO or $\Delta W$-SVD ↔ LoRA-FA via config flags without changing the base NCM or codec.
