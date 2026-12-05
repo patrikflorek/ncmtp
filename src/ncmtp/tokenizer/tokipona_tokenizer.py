@@ -234,6 +234,7 @@ class TokiPonaTokenizer(Tokenizer):
         parts: list[str] = []
         no_space_before_punct = {".", ",", ":", "?", "!", ")", ";"}
         in_quote = False
+        just_opened_quote = False
 
         for idx in ids:
             if idx not in self.id_to_token:
@@ -246,33 +247,42 @@ class TokiPonaTokenizer(Tokenizer):
             if tok.startswith("##"):
                 # Continuation syllable: attach directly
                 parts.append(tok[2:])
+                just_opened_quote = False
             elif tok == '"':
                 # Distinguish opening quote from closing quote
                 if not in_quote:
-                    # Opening quote: leading space (unless at start or after \n/()
+                    # Opening quote: needs leading space unless at start or after ( or \n
                     if not parts or parts[-1] in {"(", "\n"}:
                         parts.append('"')
                     else:
                         parts.append(' "')
                     in_quote = True
+                    just_opened_quote = True
                 else:
-                    # Closing quote: attach directly to preceding text (no space)
+                    # Closing quote: attach directly to preceding token
                     parts.append('"')
                     in_quote = False
+                    just_opened_quote = False
             elif tok == "(":
                 if not parts or parts[-1] in {"\n", '"'}:
                     parts.append("(")
                 else:
                     parts.append(" (")
-            elif (
-                tok in no_space_before_punct
-                or not parts
-                or parts[-1] in {'"', "(", "\n"}
-            ):
+                just_opened_quote = False
+            elif tok in no_space_before_punct:
+                parts.append(tok)
+                just_opened_quote = False
+            elif just_opened_quote:
+                # First token inside quote: attaches right after " with no space
+                parts.append(tok)
+                just_opened_quote = False
+            elif not parts or parts[-1] in {"(", "\n"}:
                 parts.append(tok)
             elif tok == "\n":
                 parts.append("\n")
+                just_opened_quote = False
             else:
                 parts.append(" " + tok)
+                just_opened_quote = False
 
         return "".join(parts)
