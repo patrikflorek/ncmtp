@@ -252,7 +252,7 @@ class TokiPonaTokenizer(Tokenizer):
                 # Distinguish opening quote from closing quote
                 if not in_quote:
                     # Opening quote: needs leading space unless at start or after ( or \n
-                    if not parts or parts[-1] in {"(", "\n"}:
+                    if not parts or parts[-1] in {"(", " (", "\n"}:
                         parts.append('"')
                     else:
                         parts.append(' "')
@@ -264,7 +264,7 @@ class TokiPonaTokenizer(Tokenizer):
                     in_quote = False
                     just_opened_quote = False
             elif tok == "(":
-                if not parts or parts[-1] in {"\n", '"'}:
+                if not parts or parts[-1] in {"\n", '"'} or just_opened_quote:
                     parts.append("(")
                 else:
                     parts.append(" (")
@@ -276,7 +276,7 @@ class TokiPonaTokenizer(Tokenizer):
                 # First token inside quote: attaches right after " with no space
                 parts.append(tok)
                 just_opened_quote = False
-            elif not parts or parts[-1] in {"(", "\n"}:
+            elif not parts or parts[-1] in {"(", " (", "\n"}:
                 parts.append(tok)
             elif tok == "\n":
                 parts.append("\n")

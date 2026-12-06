@@ -1,0 +1,123 @@
+// Toki Pona Particle-Skeleton Context-Free Grammar (prose mode)
+//
+// Terminals are emitted by TokiPonaValidator's custom Lark Lexer directly from
+// TokiPonaTokenizer.tokenize_raw(), so lexical and proper-noun phonotactic
+// checks live in a single source of truth (configs/lexicon/v1.json).
+
+start: NEWLINE* (ended_segment+ final_segment? | final_segment) NEWLINE*
+
+// --- Document & sentence structure ---
+
+ended_segment: statement sentence_end NEWLINE*
+             | exclamation_phrase exclaim_end NEWLINE*
+             | statement COLON NEWLINE* quoted_block sentence_end? NEWLINE*
+             | statement COLON NEWLINE* statement sentence_end NEWLINE*
+             | statement COLON NEWLINE* exclamation_phrase exclaim_end NEWLINE*
+             | quoted_block sentence_end? NEWLINE*
+             | quoted_block statement sentence_end NEWLINE*
+             | paren_block NEWLINE*
+
+final_segment: statement
+             | statement COLON NEWLINE* quoted_block
+             | statement COLON NEWLINE* statement
+             | quoted_block statement
+
+sentence_end: DOT | BANG | QMARK | SEMI | DASH | NEWLINE
+exclaim_end: BANG | QMARK
+
+// --- Quoted dialogue ("..." and te ... to) ---
+
+quoted_block: OPEN_QUOTE quote_body CLOSE_QUOTE
+            | te_quote
+
+te_quote: TE quote_body TO
+
+quote_body: NEWLINE* (quote_ended+ quote_final? | quote_final) NEWLINE*
+
+quote_ended: statement quote_end NEWLINE*
+           | exclamation_phrase exclaim_end NEWLINE*
+           | statement COLON NEWLINE* te_quote quote_end? NEWLINE*
+           | statement COLON NEWLINE* statement quote_end NEWLINE*
+
+quote_final: statement COMMA?
+           | statement COLON NEWLINE* te_quote
+           | statement COLON NEWLINE* statement COMMA?
+
+quote_end: DOT | BANG | QMARK | SEMI | DASH | NEWLINE
+
+paren_block: LPAREN (clause | phrase) sentence_end? RPAREN
+
+// --- Statements & clauses ---
+
+statement: clause
+         | single_word_reply
+
+single_word_reply: head_word
+
+clause: discourse_prefix? vocative_prefix? la_prefix* core_clause
+      | discourse_prefix? vocative_standalone
+
+discourse_prefix: (TASO | INTERJ) COMMA?
+
+vocative_prefix: subject O COMMA
+vocative_standalone: subject O
+
+la_prefix: (core_clause | phrase) LA COMMA?
+
+core_clause: mi_sina_clause
+           | third_person_clause
+           | imperative_clause
+
+// Sole 'mi' / 'sina' subject: forbids initial 'li', allows compound 'li' predicates and 'o'
+mi_sina_clause: MI_SINA predicate_body ((LI | ANU LI) predicate_body)*
+              | MI_SINA O predicate_body ((O | ANU O) predicate_body)*
+
+// 3rd-person, modified 'mi'/'sina', or compound ('en'/'anu') subject: requires 'li' or 'o'
+third_person_clause: third_person_subject LI predicate_body ((LI | ANU LI) predicate_body)*
+                   | third_person_subject O predicate_body ((O | ANU O) predicate_body)*
+
+imperative_clause: O predicate_body ((O | ANU O) predicate_body)*
+
+// --- Subjects ---
+
+subject: compound_subject
+       | phrase
+
+third_person_subject: compound_subject
+                    | non_bare_mi_sina_phrase
+
+compound_subject: phrase ((EN | ANU) phrase)+
+
+// --- Predicates & objects ---
+
+predicate_body: pred_item (ANU pred_item)*
+
+pred_item: phrase object_group*
+
+object_group: E object_expr
+
+object_expr: obj_item (ANU obj_item)*
+
+obj_item: phrase
+        | te_quote
+
+// --- Flat modifier phrases & 'pi' groups ---
+
+exclamation_phrase: phrase
+
+// Phrase that cannot be a bare single 'mi' or 'sina'
+non_bare_mi_sina_phrase: non_mi_sina_head mod_word* pi_group* paren_block?
+                       | MI_SINA mod_word+ pi_group* paren_block?
+                       | MI_SINA pi_group+ paren_block?
+
+phrase: head_word mod_word* pi_group* paren_block?
+
+pi_group: PI mod_word mod_word+
+
+non_mi_sina_head: CONTENT | TASO | INTERJ
+head_word: CONTENT | MI_SINA | TASO | INTERJ
+mod_word: CONTENT | MI_SINA | TASO | INTERJ | PROPER | te_quote
+
+%declare CONTENT PROPER MI_SINA TASO INTERJ
+%declare LI E PI LA O EN ANU TE TO
+%declare DOT BANG QMARK COMMA COLON SEMI DASH LPAREN RPAREN OPEN_QUOTE CLOSE_QUOTE NEWLINE

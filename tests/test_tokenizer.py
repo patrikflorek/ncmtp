@@ -1,6 +1,7 @@
 """Comprehensive tests for TokiPonaTokenizer."""
 
 import pytest
+
 from ncmtp.tokenizer.tokipona_tokenizer import TokiPonaTokenizer
 
 
@@ -65,6 +66,9 @@ def test_punctuation_and_quotes_roundtrip(tokenizer):
     ids = tokenizer.encode(text)
     decoded = tokenizer.decode(ids)
     assert decoded == text
+
+    paren_text = 'mi tawa (tawa tomo). ona li toki ("pona!").'
+    assert tokenizer.decode(tokenizer.encode(paren_text)) == paren_text
 
 
 def test_ku_words_roundtrip(tokenizer):
