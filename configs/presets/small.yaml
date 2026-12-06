@@ -1,0 +1,51 @@
+name: small
+description: "Preset S (MVP / 8-15 GB VRAM, e.g. Colab Tesla T4)"
+
+data:
+  train_tokens: 2500000
+  val_tokens: 150000
+  test_tokens: 150000
+  target_train_tales: 1000
+  target_val_tales: 60
+  target_test_tales: 60
+
+vqvae:
+  context_length: 64
+  manual_levels: [1, 4, 8, 12, 16, 24, 32, 44, 56, 64]
+  n_layers: 4
+  embed_dim: 256
+  n_head: 4
+  vocab_size_per_level: 256
+  pre_quant_groupnorm: 8
+  dropout: 0.25
+  fine_drop_prob: 0.55
+  fine_drop_min_keep: 1
+  quant_resi_ratio: 0.5
+  kmeans_init: true
+
+generator:
+  n_layer: 6
+  n_head: 6
+  n_embd: 384
+  prefix_len: 256
+  query_level0: true
+  attn_pattern: block_diagonal
+  use_rope: true
+  use_qk_norm: true
+  use_level_encoding: true
+  tie_heads_to_codebook: true
+  corrupt_prob: 0.5
+  peak_lr: 1.0e-3
+  weight_decay: 0.1
+
+lora:
+  rank: 8
+  alpha: 16.0
+  dropout: 0.05
+  shared_a: false
+
+hardware:
+  precision: auto
+  attention: sdpa
+  batch_size: 32
+  grad_accum_steps: 2

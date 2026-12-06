@@ -1,0 +1,51 @@
+name: large
+description: "Preset L (High-Scale / 40-80 GB VRAM, e.g. A100 / H100)"
+
+data:
+  train_tokens: 38000000
+  val_tokens: 1000000
+  test_tokens: 1000000
+  target_train_tales: 15200
+  target_val_tales: 400
+  target_test_tales: 400
+
+vqvae:
+  context_length: 128
+  manual_levels: [1, 8, 16, 24, 32, 40, 52, 64, 76, 92, 108, 128]
+  n_layers: 6
+  embed_dim: 384
+  n_head: 6
+  vocab_size_per_level: 512
+  pre_quant_groupnorm: 8
+  dropout: 0.3
+  fine_drop_prob: 0.6
+  fine_drop_min_keep: 1
+  quant_resi_ratio: 0.5
+  kmeans_init: true
+
+generator:
+  n_layer: 12
+  n_head: 12
+  n_embd: 768
+  prefix_len: 512
+  query_level0: true
+  attn_pattern: block_diagonal
+  use_rope: true
+  use_qk_norm: true
+  use_level_encoding: true
+  tie_heads_to_codebook: true
+  corrupt_prob: 0.5
+  peak_lr: 5.0e-4
+  weight_decay: 0.1
+
+lora:
+  rank: 32
+  alpha: 64.0
+  dropout: 0.05
+  shared_a: false
+
+hardware:
+  precision: bf16
+  attention: flex
+  batch_size: 64
+  grad_accum_steps: 4
