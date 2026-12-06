@@ -20,3 +20,5 @@ data/shards/
 *.bin
 *.parquet
 *.pickle
+
+.vscode/

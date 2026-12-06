@@ -19,8 +19,9 @@ This project will be built **strictly pair-programming style**, one small, trans
 ### Planned Pair-Programming Session Map (Starting Order)
 - **Session 1 (Repo & Upstream Inspection):** Initialize repo structure, vendor `HazyResearch/ncm`, inspect `tokenization/tokenizer.py`, `utils/registry.py`, `models/quant.py`, and apply PR #27 / PR #33 fixes together.
 - **Session 2 (Lexicon & Strict Pre-Tokenizer):** Design `configs/lexicon/v1.json` (`pu + ku suli + ku lili`), write `TokiPonaTokenizer` (word + 92 initial + 82 continuation syllables), and verify 100% lossless round-trip tests.
-- **Session 3 (Deterministic Validator):** Build `validator.py` (phonotactics + Toki Pona grammar checks) and test edge cases together.
-- **Session 4 (Presets & Fairy-Tale Data Pipeline):** Build `small/medium/large` config presets, translation prompt + validator auto-repair gate, and `tale_family_id` splitter on a small pilot batch of tales.
+- **Session 3 (Deterministic Validator — Baseline):** Build `validator.py` (phonotactics + baseline Toki Pona grammar & repetition checks) and test edge cases together.
+- **Session 3B (CFG Grammar Upgrade with `lark`):** Author the Toki Pona particle-skeleton EBNF grammar (`configs/grammar/tokipona.lark`) and integrate `lark` into `validator.py` (`prose` mode), calibrating edge cases alongside the Session 4 pilot batch.
+- **Session 4 (Presets & Fairy-Tale Data Pipeline):** Build `small/medium/large` config presets, translation prompt + CFG validator auto-repair gate, and `tale_family_id` splitter on a small pilot batch of tales.
 - **Session 5 (AR Reference Baseline):** Build and run a tiny smoke-test + real Toki Pona AR LM evaluator.
 - **Session 6+:** Proceed phase-by-phase through Stage-1 VQ-VAE → Stage-2A Base NCM → Abstract Environment & Stage-2B Holistic Core → Concept Channel & Wiretap → Base Preference Optimization → Resting LoRA, Frozen-Base Dreaming & Genetic Mating.
 
@@ -43,9 +44,10 @@ ncmtp/
 ├── configs/
 │   ├── presets/                # small.yaml (8-12GB), medium.yaml (16-24GB), large.yaml (40-80GB)
 │   ├── lexicon/                # Versioned Toki Pona lexicon (pu + ku suli + ku lili)
+│   ├── grammar/                # Lark EBNF CFGs (tokipona.lark prose + canonical_action mode)
 │   └── stages/                 # stage1_vqvae.yaml, stage2a_stories.yaml, stage2b_core.yaml, dpo.yaml, evolution.yaml
 ├── src/
-│   ├── tokenizer/              # Strict Toki Pona word+syllable Tokenizer + phonotactic/grammar validator
+│   ├── tokenizer/              # Strict Toki Pona word+syllable Tokenizer + Lark CFG validator
 │   ├── data/                   # Fairy-tale scraper/loader, LLM translator + validator gate, family splitter, shards
 │   ├── codec/                  # Stage-1 VQ-VAE training loop (k-means init, warmup-capped dead-code restarts)
 │   ├── model/                  # Typed-packet NextConceptTransformer wrapper, actuator router, LoRALinear
@@ -98,11 +100,17 @@ Subclass `tokenization.tokenizer.Tokenizer` (following `tokenization/sudoku_toke
 4. **Punctuation & formatting (~12 IDs):** `.`, `,`, `:`, `?`, `!`, `"`, `(`, `)`, `-`, `\n`. **No digit tokens**—normalize all numbers to Toki Pona words (`wan`, `tu`, `luka`, `mute`, `ale`).
 5. **Special tokens (2 IDs):** `PAD` and `EOS`.
 
-### 3.3 Deterministic Toki Pona Validator (`src/tokenizer/validator.py`)
-Build this alongside the tokenizer—it is reused in **four places** (fairy-tale translation gate, environment action gate, frozen-base dream filter, and evolutionary wiretap fitness gate):
-- **Phonotactic check:** Every lowercase word is in `v1.json`; every capitalized word syllabifies cleanly into `[InitSyl] + [ContSyl]*` with no `ji/ti/wo/wu`, no `nn/nm`, and no vowel clusters.
-- **Rule-based grammar check:** Reject/flag `mi li` / `sina li` (when sole subject), single-word `pi` phrases, untranslated digits/foreign tokens, empty clauses, or degenerate repetition loops.
-- **Lossless round-trip check:** `decode(encode(text)) == normalize(text)` with zero `<unk>`.
+### 3.3 Deterministic Toki Pona Validator (`src/tokenizer/validator.py` + `lark` CFG)
+Build this alongside the tokenizer—it is reused in **four places** (fairy-tale translation gate, environment action gate, frozen-base dream filter, and evolutionary wiretap fitness gate) as a **three-layer pipeline**:
+1. **Phonotactic & lossless round-trip layer:** Every lowercase word is in `v1.json`; every capitalized word syllabifies cleanly into `[InitSyl] + [ContSyl]*` with no `ji/ti/wo/wu`, no `nn/nm`, and no vowel clusters; `decode(encode(text)) == normalize(text)` with zero `<unk>`.
+2. **Sentence-level `lark` CFG syntax layer (`configs/grammar/tokipona.lark`):**
+   - Models Toki Pona's **particle skeleton** (`la`, `en`, `li`, `o`, `e`, `pi`, `anu`, `taso`, `mi`/`sina`, punctuation/quotes) over flat modifier phrases (`head mod*`) so content words stay POS-flexible and parsing remains fast and unambiguous.
+   - Enforces full clause structure: sole `mi`/`sina` vs. modified/compound subjects (including after `la`), required `li` on 3rd-person subjects, `en` restricted to subjects, `e` restricted to predicates, `pi` requiring a preceding head and ≥2 modifier words, valid `la o` and vocative/imperative `o`, `anu` / `anu seme`, and balanced `"..."` / `te ... to` / parentheses.
+   - Supports **two grammar modes**:
+     - **`prose` mode** (Phases 2, 4, 6, 7, 8): Full Toki Pona clauses, `la` chains, quoted dialogue, and explicit rules for legitimate literary/dialogue fragments (short exclamations, greetings, standalone vocatives).
+     - **`canonical_action` mode** (Phase 5): Strict unambiguous sub-grammar for physical `ACTUATOR` commands that returns a structured parse tree directly.
+   - Surfaces pinpointed `lark` error positions and expected tokens for automated repair loops.
+3. **Degeneracy layer:** Rejects untranslated digits/foreign tokens, empty clauses, and degenerate consecutive n-gram repetition loops.
 
 ---
 
@@ -114,7 +122,7 @@ Build this alongside the tokenizer—it is reused in **four places** (fairy-tale
 
 ### 4.2 Guided Translation & Verification Pipeline (`src/data/translate.py`)
 1. **Prompt design:** Provide the translator LLM with the exact `v1.json` word list, a canonical fairy-tale concept glossary (*king* → `jan lawa suli`, *dragon* → `akesi suli seli`, *forest* → `ma kasi suli`, etc.), explicit Toki Pona grammar rules, tokiponization rules for character/place names, and 3–5 high-quality human Toki Pona exemplars.
-2. **Validator gate + auto-repair loop:** Run every translated paragraph through `validator.py`. On failure, feed the exact invalid words/grammar errors back to the translator for up to 2–3 repair retries; discard paragraphs that still fail.
+2. **Validator gate + auto-repair loop:** Run every translated paragraph through `validator.py` (`prose` CFG mode). On failure, feed the exact invalid words and `lark` CFG syntax diagnostics (location + expected tokens) back to the translator for up to 2–3 repair retries; discard paragraphs that still fail. Calibrate `configs/grammar/tokipona.lark` on an initial 10–20 tale pilot batch so real structural errors are caught without over-rejecting natural fairy-tale dialogue or idioms.
 3. **Semantic spot-check:** Back-translate a random 2–5% sample into English and score semantic similarity (catches valid-syntax Toki Pona gibberish).
 4. **Deduplication & Family-Level Split:** Deduplicate near-identical translations, then split strictly by `tale_family_id` into Train / Val / Test. Manually review/edit ~20–50 Test tales to form a **gold human-checked evaluation set**.
 
@@ -180,7 +188,7 @@ Define clean interfaces so you can later plug in a symbolic gridworld, Crafter/M
 
 ### 7.2 Canonical Toki Pona Action Schema & Round-Trip Verifier
 - **Free-form Toki Pona** for `INTERNAL_THOUGHT` and `AGENT_CONCEPT_OUT`.
-- **Canonical, unambiguous Toki Pona** for physical `ACTUATOR` commands.
+- **Canonical, unambiguous Toki Pona** for physical `ACTUATOR` commands, validated and parsed into structured fields via `validator.py` in `canonical_action` `lark` CFG mode.
 - **Hard unit-test gate on every teacher episode:**
   `teacher_action -> Toki Pona -> strict_tokenizer -> env_action_parser == teacher_action` (require ~100% round-trip accuracy before saving to the training shard).
 
@@ -204,7 +212,7 @@ Define clean interfaces so you can later plug in a symbolic gridworld, Crafter/M
 - Taps every agent's `INTERNAL_THOUGHT`, `AGENT_CONCEPT_OUT`, and `ACTUATOR` latents (`z_hat_k`) out-of-band:
   - **Real-time decode:** `pre_tokenizer.decode(vqvae.decoder(z_hat_k).argmax(-1))`.
   - **Optional offline polish:** Run the remaining refinement levels `k+1..K` on a sidecar copy whenever full prose is wanted.
-  - **Automated integrity telemetry:** Tracks Toki Pona validator pass rate and per-level KL divergence vs. the base Toki Pona prior to detect semantic/steganographic drift immediately.
+  - **Automated integrity telemetry:** Tracks Toki Pona validator / `lark` CFG parse rate (as a soft telemetry metric on lossy coarse sketches `levels 0..k`, and a hard gate on full decodes `levels 0..K-1`) plus per-level KL divergence vs. the base Toki Pona prior to detect semantic/steganographic drift immediately.
 
 ---
 
@@ -259,8 +267,8 @@ Because NCM provides **exact single-pass factorized log-probabilities** across a
 
 Every phase must pass its automated verification gate before proceeding:
 
-1. **Phase 1 Gate (Tokenizer & Validator):**
-   - `pytest tests/test_tokenizer.py tests/test_validator.py`: 100% exact round-trip across all lexicon words, legal proper nouns, punctuation, and edge cases; 100% rejection of illegal syllables (`ji/ti/wo/wu`, `nn/nm`, hiatus) and grammar errors (`mi li`, bare `pi`).
+1. **Phase 1 Gate (Tokenizer & `lark` CFG Validator):**
+   - `pytest tests/test_tokenizer.py tests/test_validator.py`: 100% exact round-trip across all lexicon words, legal proper nouns, punctuation, and edge cases; 100% rejection of illegal syllables (`ji/ti/wo/wu`, `nn/nm`, hiatus); `lark` CFG accepts valid clauses, `la o`, quoted dialogue, and short exclamations while rejecting structural errors (`mi li`/`sina li` including after `la`, missing `li` on 3rd-person subjects, `en` inside `e` objects, leading/bare `pi`, unbalanced quotes).
 2. **Phase 2 Gate (Fairy-Tale Corpus & AR Baseline):**
    - Zero `tale_family_id` overlap across Train/Val/Test; 100% validator pass rate; back-translation spot-check passes; Reference AR LM converges cleanly on Val/Test.
 3. **Phase 3 Gate (Stage-1 Frozen Codec):**
@@ -268,7 +276,7 @@ Every phase must pass its automated verification gate before proceeding:
 4. **Phase 4 Gate (Stage-2A Base NCM):**
    - Coarse-to-fine trajectories (`generate.py --trajectory`) produce coherent Toki Pona stories; AR-LM Gen. PPL competitive with matched AR baseline at 5–20× lower wall-clock latency; n-gram memorization rate stays low on Val prompts.
 5. **Phase 5 Gate (Embodied Core & Action Round-Trip):**
-   - 100% round-trip accuracy on canonical Toki Pona action schema; DAgger rollouts show steady task success improvement on held-out unseen layouts; world-model auxiliary head predicts next-tick sensory changes above persistence baseline.
+   - 100% round-trip accuracy on canonical Toki Pona action schema via `canonical_action` `lark` CFG parsing; DAgger rollouts show steady task success improvement on held-out unseen layouts; world-model auxiliary head predicts next-tick sensory changes above persistence baseline.
 6. **Phase 6 Gate (Concept Channel & Wiretap):**
    - Multi-agent tasks succeed using direct coarse concept exchange (`levels 0..k`) without text decoding; experimenter wiretap accurately mirrors agent actions and intentions.
 7. **Phase 7 Gate (Preference Optimization):**
