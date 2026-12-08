@@ -139,7 +139,7 @@ Build this alongside the tokenizer—it is reused in **four places** (fairy-tale
 
 ### 5.1 Pre-Freeze Domain Coverage Rule
 Because changing `tokenizer.pt` invalidates every downstream Stage-2 checkpoint:
-- Before freezing your final `tokenizer.pt`, draft your canonical Toki Pona sensory narration & action templates (Section 7.1) and **mix ~10–20% environment-style Toki Pona passages alongside your fairy tales** in Stage-1 training (or confirm >97% reconstruction on held-out environment text before freezing).
+- Before freezing your final `tokenizer.pt`, draft your canonical Toki Pona sensory, interoceptive/affective, thought, and action templates (Section 7.1 — covering embodied organ registers such as `EYE_SEE`, `HAND_TOUCH`, `HEART_FEEL`, `HEAD_THINK`, `HAND_ACT`, `LEG_KICK`) and **mix ~10–20% environment-style Toki Pona passages alongside your fairy tales** in Stage-1 training (or confirm >97% reconstruction on held-out environment text before freezing).
 
 ### 5.2 Stage-1 Training Recipe (`src/codec/train_vqvae.py`)
 Grounded in `HazyResearch/ncm` (`models/vqvae.py`, `models/quant.py`) and `janlu89/ncm-12gb` findings:
@@ -163,8 +163,9 @@ Design the Stage-2 generator once so Stages 2A, 2B, DPO, and LoRA evolution shar
 - **Conditional mode from Day 1:** `query_level0: true`, `attn_pattern: block_diagonal`, `use_rope: true`, `use_qk_norm: true`, `use_level_encoding: true`, `tie_heads_to_codebook: true`, fixed target `prefix_len`.
 - **Concept-prefix input (NOT `raw_token_prefix`):** Every prefix packet is a VQ-VAE concept representation (`z_hat` or coarse-level `z_hat_k` in `embed_dim`), projected via `self.transformer.wte` and summed with factorized metadata embeddings:
   $$h = \text{wte}(z_{\text{packet}}) + E_{\text{channel}}(\text{channel\_id}) + E_{\text{source}}(\text{epistemic\_role}, \text{entity\_slot}) + E_{\text{time}}(\Delta t)$$
+  - **Keep channel identity strictly in Stage 2 (NOT inside `TokiPonaTokenizer`):** Pre-allocate a generous `E_channel` embedding table (e.g., 64 slots) so new senses/organs/actuators can be added later with zero weight-shape surgery and zero Stage-1 retraining. Optionally prepend a 1-vector learned Stage-2 packet header (`H_channel(channel_id) + E_source + E_time`) before each packet as a concept-level channel delimiter.
   - Keeping channel/source metadata out-of-band prevents cross-channel prompt injection/spoofing and keeps the VQ-VAE pure Toki Pona.
-- **Actuator routing head (`actuator_head`):** Small linear/MLP head over the pooled prefix representation predicting the active output channel/actuator bitmask (`STORY_CONT`, `INTERNAL_THOUGHT`, `AGENT_CONCEPT_OUT`, `ACTUATOR_*`, `NOOP`). Inactive during Stage 2A (or trivially predicts `STORY_CONT`), activated in Stage 2B.
+- **Actuator routing & target-channel conditioning (`actuator_head` + `E_target`):** Small linear/MLP head over the pooled prefix representation predicting the active output channel/actuator bitmask (`STORY_CONT`, `HEAD_THINK`, `HEART_FEEL`, `HEAD_CMD`, `AGENT_CONCEPT_OUT`, `HAND_ACT`, `LEG_KICK`, `NOOP`). Each active output channel $c$ conditions generation by adding $E_{\text{target}}(c)$ to the level-0 query (allowing sequential intra-tick generation such as `HEART_FEEL` → `HEAD_THINK` → motor actuators). Inactive during Stage 2A (trivially predicts `STORY_CONT`), activated in Stage 2B.
 
 ### 6.2 Stage-2A Training Recipe (`src/train/train_generator.py`)
 - **Fairy-tale conditioning:** Encode previous story paragraph(s) with frozen `tokenizer.pt` (randomly sampling full or coarse prefix depth `k` so the model becomes fluent reading compressed concept prefixes!) tagged `(channel=STORY, source=NARRATOR, dt)`, and predict the next paragraph's full concept hierarchy.
@@ -177,11 +178,12 @@ Design the Stage-2 generator once so Stages 2A, 2B, DPO, and LoRA evolution shar
 
 ### 7.1 Abstract Environment & Channel Contract (`src/env/protocol.py`)
 Define clean interfaces so you can later plug in a symbolic gridworld, Crafter/Minecraft, 2D/3D physics sim, or real hardware without touching the core agent:
-- **`ChannelType` enum:** `SIGHT`, `HEARING`, `TOUCH`, `PROPRIOCEPTION`, `AGENT_CONCEPT_IN`, `INTERNAL_THOUGHT`, `OWN_PAST_ACTION`, `ENV_FEEDBACK`.
+- **`ChannelType` enum (extensible 64-slot Stage-2 IDs):** Dialogue/story (`STORY`, `SYSTEM`, `USER`, `ASSISTANT`), internal cognition & affect (`HEAD_THINK`, `HEART_FEEL`, `HEAD_CMD`), sensory (`EYE_SEE`, `EAR_HEAR`, `HAND_TOUCH`, `PROPRIOCEPTION`, `ENV_FEEDBACK`), motor/past actions (`HAND_ACT`, `LEG_KICK`, `OWN_PAST_ACTION`), and multi-agent (`AGENT_CONCEPT_IN`, `AGENT_CONCEPT_OUT`).
 - **`SourceSpec`:** `(epistemic_role ∈ {SELF, OTHER_AGENT, HUMAN, ENV_OBJECT, UNKNOWN}, dynamic_entity_slot ∈ 0..31)`.
 - **`ChannelPacket`:** `(channel, source, timestamp, toki_pona_text | concept_codes, level_depth)`.
 - **`ActuatorCommand`:** `(actuator_id, target_recipient_or_entity, toki_pona_payload)`.
 - **`EnvironmentAdapter` ABC:** `reset() -> list[ChannelPacket]`, `step(agent_actions) -> (next_packets, rewards, done, info)`.
+- **Subscription-based intra-agent packet routing:** Supports both a single Holistic Core and modular organ sub-agents (e.g., `hand` directly subscribing to `[EYE_SEE, HEAD_CMD, HAND_TOUCH]` in concept space so `head` can pass a coarse goal like *"take the red apple"* while `eye` feeds fine visual detail straight to `hand` without an information bottleneck).
 - **Event-driven & memory-compressed prefix manager:**
   - Emit sensory packets only on state change (delta updates) to save context budget.
   - Keep the most recent 2–4 ticks at full/mid concept depth and **drop fine levels (keeping coarse levels `0..2`) on older ticks** for native NCM episodic memory compression.
@@ -205,7 +207,8 @@ Define clean interfaces so you can later plug in a symbolic gridworld, Crafter/M
 
 ### 8.1 Direct Concept-to-Concept Agent Channel (`src/agents/runtime.py`)
 - **Human ↔ Agent:** Toki Pona text ↔ frozen `tokenizer.pt` encode/decode.
-- **Agent A → Agent B:** Agent A generates levels `0..k` (configurable bandwidth, e.g., `k = 3` or `4` → coarse-to-mid semantic sketch) and emits `(codes_0..k, z_hat_k)` straight into Agent B's `AGENT_CONCEPT_IN` packet stream (`source=(OTHER_AGENT, agent_A_slot)`). **No text decoding or re-encoding occurs on the agent loop.**
+- **Agent A → Agent B (and intra-agent Organ → Organ):** Sender generates levels `0..k` (configurable bandwidth, e.g., `k = 3` or `4` → coarse-to-mid semantic sketch) and emits `(codes_0..k, z_hat_k)` straight into the receiver's typed packet stream (`AGENT_CONCEPT_IN` across agents, or e.g. `EYE_SEE` + `HEAD_CMD` → `hand` within a modular body). **No text decoding or re-encoding occurs on the concept loop.**
+- **Modular organ instantiation option:** Specialist organs (`head`, `hand`, `heart`, `leg`) can run either through one Holistic Core or as lightweight per-organ LoRA adapters (~0.5–1 MB each) sharing the same frozen Stage-1 `tokenizer.pt` and base Stage-2 NCM.
 - Support both hard discrete codes (`codes_0..k`) and soft-decision concept vectors (`soft_decisions=True`) as a config flag.
 
 ### 8.2 Passive Experimenter Wiretap (`src/wiretap/monitor.py`)
