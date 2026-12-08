@@ -1,4 +1,4 @@
-"""Fairy-tale dataset schema, deduplication, and family-level splitting utilities."""
+"""Fairy-tale dataset schema, deduplication, family-level splitting, and translation pipeline."""
 
 from ncmtp.data.dataset import (
     DatasetSplit,
@@ -9,13 +9,43 @@ from ncmtp.data.dataset import (
     split_by_tale_family,
     verify_zero_family_leakage,
 )
+from ncmtp.data.translate import (
+    BACK_TRANSLATE_SYSTEM_PROMPT,
+    FAIRY_TALE_EXEMPLARS,
+    FAIRY_TALE_GLOSSARY,
+    LLMResponse,
+    OpenAICompatibleClient,
+    ParagraphTranslation,
+    StoryTranslationResult,
+    TokenUsage,
+    TranslationStats,
+    TranslatorClient,
+    back_translate,
+    build_system_prompt,
+    translate_paragraph_with_repair,
+    translate_story,
+)
 
 __all__ = [
+    "BACK_TRANSLATE_SYSTEM_PROMPT",
+    "FAIRY_TALE_EXEMPLARS",
+    "FAIRY_TALE_GLOSSARY",
     "DatasetSplit",
+    "LLMResponse",
+    "OpenAICompatibleClient",
+    "ParagraphTranslation",
     "StoryRecord",
+    "StoryTranslationResult",
+    "TokenUsage",
+    "TranslationStats",
+    "TranslatorClient",
+    "back_translate",
+    "build_system_prompt",
     "deduplicate_stories",
     "load_jsonl",
     "save_jsonl",
     "split_by_tale_family",
+    "translate_paragraph_with_repair",
+    "translate_story",
     "verify_zero_family_leakage",
 ]

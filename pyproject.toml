@@ -20,6 +20,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+data = [
+    "openai>=1.50,<3.0",
+]
 train = [
     "torch>=2.4",
     "transformers>=4.51",
