@@ -10,17 +10,19 @@ start: NEWLINE* (ended_segment+ final_segment? | final_segment) NEWLINE*
 
 ended_segment: statement sentence_end NEWLINE*
              | exclamation_phrase exclaim_end NEWLINE*
-             | statement COLON NEWLINE* quoted_block sentence_end? NEWLINE*
-             | statement COLON NEWLINE* statement sentence_end NEWLINE*
-             | statement COLON NEWLINE* exclamation_phrase exclaim_end NEWLINE*
+             | statement (COMMA phrase)? COLON NEWLINE* quoted_block sentence_end? NEWLINE*
+             | statement (COMMA phrase)? COLON NEWLINE* statement sentence_end NEWLINE*
+             | statement (COMMA phrase)? COLON NEWLINE* exclamation_phrase exclaim_end NEWLINE*
              | quoted_block sentence_end? NEWLINE*
              | quoted_block statement sentence_end NEWLINE*
+             | quoted_block statement (COMMA | COLON) NEWLINE* quoted_block sentence_end? NEWLINE*
              | paren_block NEWLINE*
 
 final_segment: statement
-             | statement COLON NEWLINE* quoted_block
-             | statement COLON NEWLINE* statement
+             | statement (COMMA phrase)? COLON NEWLINE* quoted_block
+             | statement (COMMA phrase)? COLON NEWLINE* statement
              | quoted_block statement
+             | quoted_block statement (COMMA | COLON) NEWLINE* quoted_block
 
 sentence_end: DOT | BANG | QMARK | SEMI | DASH | NEWLINE
 exclaim_end: BANG | QMARK
@@ -36,12 +38,12 @@ quote_body: NEWLINE* (quote_ended+ quote_final? | quote_final) NEWLINE*
 
 quote_ended: statement quote_end NEWLINE*
            | exclamation_phrase exclaim_end NEWLINE*
-           | statement COLON NEWLINE* te_quote quote_end? NEWLINE*
-           | statement COLON NEWLINE* statement quote_end NEWLINE*
+           | statement (COMMA phrase)? COLON NEWLINE* te_quote quote_end? NEWLINE*
+           | statement (COMMA phrase)? COLON NEWLINE* statement quote_end NEWLINE*
 
 quote_final: statement COMMA?
-           | statement COLON NEWLINE* te_quote
-           | statement COLON NEWLINE* statement COMMA?
+           | statement (COMMA phrase)? COLON NEWLINE* te_quote
+           | statement (COMMA phrase)? COLON NEWLINE* statement COMMA?
 
 quote_end: DOT | BANG | QMARK | SEMI | DASH | NEWLINE
 
@@ -69,14 +71,14 @@ core_clause: mi_sina_clause
            | imperative_clause
 
 // Sole 'mi' / 'sina' subject: forbids initial 'li', allows compound 'li' predicates and 'o'
-mi_sina_clause: MI_SINA predicate_body ((LI | ANU LI) predicate_body)*
-              | MI_SINA O predicate_body ((O | ANU O) predicate_body)*
+mi_sina_clause: MI_SINA predicate_body (COMMA? (LI | ANU LI) predicate_body)*
+              | MI_SINA O predicate_body (COMMA? (O | ANU O) predicate_body)*
 
 // 3rd-person, modified 'mi'/'sina', or compound ('en'/'anu') subject: requires 'li' or 'o'
-third_person_clause: third_person_subject LI predicate_body ((LI | ANU LI) predicate_body)*
-                   | third_person_subject O predicate_body ((O | ANU O) predicate_body)*
+third_person_clause: third_person_subject LI predicate_body (COMMA? (LI | ANU LI) predicate_body)*
+                   | third_person_subject O predicate_body (COMMA? (O | ANU O) predicate_body)*
 
-imperative_clause: O predicate_body ((O | ANU O) predicate_body)*
+imperative_clause: O predicate_body (COMMA? (O | ANU O) predicate_body)*
 
 // --- Subjects ---
 

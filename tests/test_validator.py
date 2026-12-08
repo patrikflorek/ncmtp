@@ -149,3 +149,35 @@ def test_degenerate_repetitions_rejected(validator):
     res = validator.validate(grammatical_loop, max_repeat_ngram=3)
     assert not res.valid
     assert any("Degeneracy error" in err for err in res.errors)
+
+
+def test_calibrated_literary_dialogue_and_pause_commas_accepted(validator):
+    good_samples = [
+        # Split dialogue attribution ("..." <attribution>, "...")
+        '"jan pona mi o," soweli loje sona li toki, "o pilin ala e ni: toki ona li lon."',
+        '"jan pona o," soweli sona li toki awen, "tan seme la sina toki ala?"',
+        # Pause comma before compound li / o predicates
+        "ona li pilin suli, li jo e ilo jasima usawi.",
+        "mi moku e pan, li lape lon tomo.",
+        "jan lili o kute, o tawa tomo!",
+        # Pause comma before colon-introducing phrase (tan ni: / tawa ni:)
+        "soweli en waso li kama lon poka jan Momotalo, tan ni: ona ale li ken anpa e monsuta.",
+        '"o tawa telo wawa, tan ni: mi ken pana e ona tawa sina."',
+    ]
+    for s in good_samples:
+        res = validator.validate(s)
+        assert res.valid, f"Expected {s!r} to be valid, got errors: {res.errors}"
+
+
+def test_comma_splices_and_english_comma_lists_still_rejected(validator):
+    bad_samples = [
+        # Comma splice between independent clauses must stay rejected
+        "ona li pona mute, sina pona lili.",
+        "sike moku li anpa tawa ma, soweli loje sona li lanpan e ona.",
+        # English comma-separated subject list before 'en' must stay rejected
+        "soweli tomo, soweli kasi, en waso li tawa.",
+    ]
+    for s in bad_samples:
+        res = validator.validate(s)
+        assert not res.valid, f"Expected {s!r} to fail"
+        assert any("Grammar error" in err for err in res.errors), res.errors
