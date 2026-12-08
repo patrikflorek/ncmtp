@@ -22,3 +22,6 @@ data/shards/
 *.pickle
 
 .vscode/
+.env
+.env.*
+*API*key*
