@@ -16,15 +16,17 @@ This project will be built **strictly pair-programming style**, one small, trans
 3. **Interactive Walkthrough & Verification:** Run the unit test / smoke check together, inspect outputs (e.g., token IDs, tensor shapes, decoded Toki Pona), and explain any non-obvious lines.
 4. **Explicit Checkpoint Before Continuing:** Pause after each step for questions, experiments, or pivots before advancing to the next step.
 
-### Planned Pair-Programming Session Map (Starting Order)
-- **Session 1 (Repo & Upstream Inspection):** Initialize repo structure, vendor `HazyResearch/ncm`, inspect `tokenization/tokenizer.py`, `utils/registry.py`, `models/quant.py`, and apply PR #27 / PR #33 fixes together.
-- **Session 2 (Lexicon & Strict Pre-Tokenizer):** Design `configs/lexicon/v1.json` (`pu + ku suli + ku lili`), write `TokiPonaTokenizer` (word + 92 initial + 82 continuation syllables), and verify 100% lossless round-trip tests.
-- **Session 3 (Deterministic Validator — Baseline):** Build `validator.py` (phonotactics + baseline Toki Pona grammar & repetition checks) and test edge cases together.
-- **Session 3B (CFG Grammar Upgrade with `lark`):** Author the Toki Pona particle-skeleton EBNF grammar (`configs/grammar/tokipona.lark`) and integrate `lark` into `validator.py` (`prose` mode), calibrating edge cases alongside the Session 4 pilot batch.
-- **Session 4 (Presets & Fairy-Tale Data Pipeline):** Build `small/medium/large` config presets, translation prompt + CFG validator auto-repair gate, and `tale_family_id` splitter on a small pilot batch of tales.
-- **Session 4D (Full Public-Domain Corpus Ingestion, Modernization & Batch Translation):** Build deterministic cleaning/chunking (`clean.py`), public-domain source manifest & HTML/OCR ingestion (`ingest.py`, including Pavol Dobšinský's 1880–1883 public-domain Slovak tales), `StoryRecord` schema update (`source_language`, `modern_english_paragraphs`) + modernization pass, OpenAI Batch API translation/repair (`batch.py`), and `uint16` shard packing (`shards.py`).
-- **Session 5 (AR Reference Baseline):** Build and run a tiny smoke-test + real Toki Pona AR LM evaluator.
-- **Session 6+:** Proceed phase-by-phase through Stage-1 VQ-VAE → Stage-2A Base NCM → Abstract Environment & Stage-2B Holistic Core → Concept Channel & Wiretap → Base Preference Optimization → Resting LoRA, Frozen-Base Dreaming & Genetic Mating.
+### Pair-Programming Session Map & Current Status
+
+- **[x] Session 1 (Repo & Upstream Bootstrap):** Scaffolded the `ncmtp` package (`pyproject.toml`, `src/ncmtp/`) and Colab setup notebook (`notebooks/00_colab_setup.ipynb`) pinning upstream `HazyResearch/ncm@af2cf6f` *(local `third_party/ncm/` is gitignored; PR #27 / PR #33 patches and the `utils/registry.py` hook are queued before Stage 1)*.
+- **[x] Session 2 (Lexicon & Strict Pre-Tokenizer):** Built `configs/lexicon/v1.json` (`pu + ku suli + ku lili`), `src/ncmtp/tokenizer/tokipona_tokenizer.py` (word + 92 initial + 82 continuation syllables + symmetric quote spacing), Colab tokenizer playground, and 100% lossless round-trip tests (`tests/test_tokenizer.py`).
+- **[x] Session 3 (Deterministic Validator — Baseline):** Built `src/ncmtp/tokenizer/validator.py` (phonotactics, degeneracy, and baseline grammar checks) with `tests/test_validator.py`.
+- **[x] Session 3B (CFG Grammar Upgrade with `lark`):** Authored `configs/grammar/tokipona.lark` (plus Mermaid/PNG diagram in `docs/diagrams/`), integrated `lark` (`prose` mode) into `validator.py`, and calibrated split-dialogue/punctuation rules against the Session 4 pilot bake-off.
+- **[x] Session 4 (Presets & Fairy-Tale Data Pipeline):** Built `configs/presets/{small,medium,large}.yaml` + `src/ncmtp/config.py`, `src/ncmtp/data/dataset.py`, `src/ncmtp/data/translate.py`, and `scripts/pilot_translate.py`; ran the 4-model pilot bake-off (5 tales / 15 paragraphs) and adopted the hybrid `gpt-6.1-terra` + `gpt-6-luna` strategy (`tests/test_{presets,dataset,translate}.py`).
+- **[x] Session 4D (Full Public-Domain Corpus Ingestion, Modernization & Batch Translation Library):** Built `clean.py`, `ingest.py` (29 curated `PRESET_S_SOURCES` including Pavol Dobšinský's 1880–1883 Slovak tales; live HTML5/OCR parsing verified on Ozaki, Grimm, and Dobšinský), updated `StoryRecord` (`source_language`, `modern_english_paragraphs`), built `batch.py` (modernization + multi-round CFG-validated OpenAI Batch API driver), and built `shards.py` (`uint16` packer, `manifest.json`, `TokenShard` memmap reader) with full unit tests (`tests/test_{clean,ingest,batch,shards}.py`).
+- **[ ] Session 4E — *Current / Next* (End-to-End Corpus Build CLI & Live Preset S Build):** Add on-disk JSON state persistence for `ParagraphBatchState` and active Batch job IDs in `batch.py`; build resumable `scripts/build_corpus.py` (`ingest`, `spot-check`, `modernize`, `translate`, `pack`, `verify`); run live `ingest` ($0) across all 29 Preset S sources, run the 3–5 tale modernization spot-check (including Slovak Dobšinský), submit OpenAI Batch modernization + multi-round translation jobs, and pack verified `data/shards/{train,val,test}.bin`.
+- **[ ] Session 5 — *Planned* (AR Reference Baseline; overlap with Session 4E Batch wait):** Build and run a tiny smoke-test of the matched Toki Pona causal AR LM (`src/ncmtp/train/train_ar_baseline.py`) while OpenAI Batch jobs execute asynchronously, then train and evaluate on the packed Preset S shards to close the Phase 2 Gate.
+- **[ ] Session 6+ — *Planned*:** Proceed phase-by-phase through Stage-1 VQ-VAE → Stage-2A Base NCM → Abstract Environment & Stage-2B Holistic Core → Concept Channel & Wiretap → Base Preference Optimization → Resting LoRA, Frozen-Base Dreaming & Genetic Mating.
 
 ---
 
@@ -37,32 +39,40 @@ This project builds a complete, modular stack for **Toki Pona Next-Concept Model
 2. **Typed event-packet prefix interface from Day 1:** Every input chunk entering Stage 2 carries `(channel_id, source_id, time_id, concept_latents)` and runs with `query_level0: true`. Fairy tales, instruct dialogues, and multi-channel embodied environments all use the **exact same tensor contract**—zero weight-shape surgery when pivoting between phases.
 3. **Upstream `HazyResearch/ncm` vendored cleanly as a dependency:** Upstream ships model/inference/eval code (`models/`, `tokenization/`, `utils/`) but **no training code** (issues `#2`, `#10`, `#30`). Keeping it isolated lets you build swappable project modules around it and pivot any layer (environment, PEFT strategy, sensor encoders, alignment loss) independently.
 
-### Recommended Repository Layout
+### Repository Layout (Implemented vs. Planned)
 
 ```text
 ncmtp/
-├── third_party/ncm/            # Vendored HazyResearch/ncm (apply upstream PR #27 & #33 fixes)
+├── third_party/ncm/            # [gitignored / Colab bootstrap] Pinned HazyResearch/ncm@af2cf6f (apply PR #27 & #33 fixes)
 ├── configs/
-│   ├── presets/                # small.yaml (8-12GB), medium.yaml (16-24GB), large.yaml (40-80GB)
-│   ├── lexicon/                # Versioned Toki Pona lexicon (pu + ku suli + ku lili)
-│   ├── grammar/                # Lark EBNF CFGs (tokipona.lark prose + canonical_action mode)
-│   └── stages/                 # stage1_vqvae.yaml, stage2a_stories.yaml, stage2b_core.yaml, dpo.yaml, evolution.yaml
-├── src/
-│   ├── tokenizer/              # Strict Toki Pona word+syllable Tokenizer + Lark CFG validator
-│   ├── data/                   # Fairy-tale scraper/loader, LLM translator + validator gate, family splitter, shards
-│   ├── codec/                  # Stage-1 VQ-VAE training loop (k-means init, warmup-capped dead-code restarts)
-│   ├── model/                  # Typed-packet NextConceptTransformer wrapper, actuator router, LoRALinear
-│   ├── train/                  # Stage-2A/2B trainer, AR reference LM trainer, DPO/KTO/GRPO trainer
-│   ├── env/                    # Abstract EnvironmentAdapter, ChannelPacket, ActuatorCommand, round-trip verifier
-│   ├── agents/                 # Multi-agent concept loop, resting-phase PEFT + frozen-base dreaming, GA LoRA mating
-│   └── wiretap/                # Live concept-to-Toki-Pona decoder, trajectory visualizer, KL/grammar drift monitor
-└── tests/                      # Tokenizer round-trip, validator, action schema, LoRA SVD/FA mating, shape tests
+│   ├── presets/                # [done] small.yaml (8-15GB), medium.yaml (16-24GB), large.yaml (40-80GB)
+│   ├── lexicon/                # [done] v1.json (pu + ku suli + curated ku lili)
+│   ├── grammar/                # [done] tokipona.lark (prose calibrated; canonical_action planned in Phase 5)
+│   └── stages/                 # [planned] stage1_vqvae.yaml, stage2a_stories.yaml, stage2b_core.yaml, dpo.yaml, evolution.yaml
+├── notebooks/
+│   └── 00_colab_setup.ipynb    # [done] Hardware/precision detection, GitHub sync, pinned NCM clone, test runner
+├── scripts/
+│   ├── pilot_translate.py      # [done] 4-model pilot bake-off & tokipona.lark calibration runner
+│   └── build_corpus.py         # [next: Session 4E] Resumable end-to-end Preset S/M/L corpus build CLI
+├── docs/diagrams/              # [done] tokipona_grammar.mmd + rendered PNG
+├── src/ncmtp/
+│   ├── config.py               # [done] Hardware-agnostic preset loader & invariant checks
+│   ├── tokenizer/              # [done] TokiPonaTokenizer + Lark CFG TokiPonaValidator
+│   ├── data/                   # [done] dataset.py, clean.py, ingest.py, translate.py, batch.py, shards.py
+│   ├── codec/                  # [planned] Stage-1 VQ-VAE training loop (k-means init, warmup-capped dead-code restarts)
+│   ├── model/                  # [planned] Typed-packet NextConceptTransformer wrapper, actuator router, LoRALinear
+│   ├── train/                  # [planned] AR reference LM trainer (Session 5), Stage-2A/2B trainer, DPO/KTO/GRPO trainer
+│   ├── env/                    # [planned] Abstract EnvironmentAdapter, ChannelPacket, ActuatorCommand, round-trip verifier
+│   ├── agents/                 # [planned] Multi-agent concept loop, resting-phase PEFT + frozen-base dreaming, GA LoRA mating
+│   └── wiretap/                # [planned] Live concept-to-Toki-Pona decoder, trajectory visualizer, KL/grammar drift monitor
+└── tests/                      # [done for Phases 1–2 data] 9 test suites covering tokenizer, validator, presets, data & shards
 ```
 
-### Upstream Patches to Apply Immediately After Cloning `HazyResearch/ncm`
-- **PR #27 / Issue #16:** Fix `_restart_dead_codes` EMA scaling in `models/quant.py` (otherwise restarted codes stay oversized and die again) and cap restarts to early warmup steps.
-- **PR #33:** Guard all-pad prefix masks against SDPA NaNs in `models/common.py`.
-- **Registry hook:** Register `"tokipona": "src.tokenizer.tokipona_tokenizer.TokiPonaTokenizer"` in `utils/registry.py`.
+### Upstream Patches to Apply Before Stage 1 (After Cloning `HazyResearch/ncm`)
+- `notebooks/00_colab_setup.ipynb` currently pins `HazyResearch/ncm` to commit `af2cf6f` (which already includes PR #20 EMA count init and `kmeans_init_level`). Before Stage-1 training, apply:
+  - **PR #27 / Issue #16:** Fix `_restart_dead_codes` EMA scaling in `models/quant.py` (otherwise restarted codes stay oversized and die again) and cap restarts to early warmup steps.
+  - **PR #33:** Guard all-pad prefix masks against SDPA NaNs in `models/common.py`.
+  - **Registry hook:** Register `"tokipona": "ncmtp.tokenizer.tokipona_tokenizer.TokiPonaTokenizer"` in `utils/registry.py`.
 
 ---
 
@@ -153,7 +163,7 @@ Build this alongside the tokenizer—it is reused in **four places** (fairy-tale
 1. **Prompt design:** Provide the translator LLM with a **100% static** system prompt (`build_system_prompt()`, ~1.3k tokens to activate automatic prompt caching) containing the exact `v1.json` word list, a canonical fairy-tale concept glossary (*king* → `jan lawa suli`, *dragon* → `akesi suli seli`, *forest* → `ma kasi suli`, etc.), explicit Toki Pona grammar rules, tokiponization rules for character/place names, and 5 validator-checked human Toki Pona exemplars.
 2. **Validator gate + auto-repair loop:** Run every translated paragraph through `validator.py` (`prose` CFG mode). On failure, feed the exact invalid words and `lark` CFG syntax diagnostics (location + expected tokens) back to the translator for up to 2–3 repair retries; discard paragraphs that still fail. Calibrate `configs/grammar/tokipona.lark` on the initial pilot batch so real structural errors are caught without over-rejecting natural fairy-tale dialogue or idioms.
 3. **Semantic spot-check:** Back-translate a random 2–5% sample into English (`back_translate()`) and score semantic similarity (catches valid-syntax Toki Pona gibberish).
-4. **Deduplication & Family-Level Split:** Deduplicate near-identical translations, then split strictly by `tale_family_id` into Train / Val / Test. Manually review/edit ~20–50 Test tales to form a **gold human-checked evaluation set**.
+4. **Deduplication, Pre-Translation Family Split & Gold Review:** Deduplicate near-identical source tales after ingestion/modernization and split strictly by `tale_family_id` into Train / Val / Test **before** Toki Pona translation so Val / Test / Gold can be routed to `gpt-6.1-terra` and Train to `gpt-6-luna` (Section 4.2.1). Run a second post-translation dedup check within splits, pack verified `uint16` shards via `shards.py`, and manually review/edit ~20–50 Test tales to form a **gold human-checked evaluation set**.
 
 #### 4.2.1 Translator Model Selection & Pilot Bake-Off Decision (Dec 2026)
 - **Research & constraints that framed the bake-off:**
@@ -176,7 +186,16 @@ Build this alongside the tokenizer—it is reused in **four places** (fairy-tale
   - **Preset S Prototyping (~$8–$10 Batch; soft cap $20):** Translate **Val / Test / Gold** splits (plus core benchmark tales) with **`gpt-6.1-terra`** (100% post-repair, highest literary quality) and bulk **Train** tales with **`gpt-6-luna`** via OpenAI Batch API (50% off + ~87% static prompt cache hit). Because the $20 soft budget also covers pure **`gpt-6.1-terra`** Batch (~$15–$18 after `tokipona.lark` calibration), we retain the option to upgrade Train to `gpt-6.1-terra` if downstream AR/VQ-VAE metrics benefit.
   - **Preset M / L Scaling Path (Zero API Cost):** Keep `TranslatorClient` provider-agnostic so open-weight ConlangBench adapters (e.g., `jjhsnail0822/ConlangBench-Qwen3.5-9B` LoRA run on Colab GPU) can be swapped in behind the same `TokiPonaValidator` auto-repair gate for 12M–38M token corpora.
 
-### 4.3 Train the Matched Reference AR LM (`src/train/train_ar_baseline.py`)
+#### 4.2.2 Resumable Corpus Build CLI & Batch State Persistence (`scripts/build_corpus.py` — Session 4E)
+- **Resumable stage subcommands:** Orchestrate the full `src/ncmtp/data/` stack as independent, restartable CLI stages under a working directory (e.g., `data/build/`):
+  1. `ingest`: Download and parse all 29 `PRESET_S_SOURCES` ($0 API cost), build per-story proper-noun maps, deduplicate source tales, and print real per-collection story/word/family counts.
+  2. `spot-check`: Run synchronous `modernize_story()` on 3–5 representative tales (including 1–2 Slovak Dobšinský tales) to confirm modernization faithfulness before bulk spend.
+  3. `modernize`: Submit/poll/apply OpenAI Batch API modernization (`gpt-6-luna`), then perform the pre-translation `split_by_tale_family()` into Train / Val / Test.
+  4. `translate`: Submit/poll/validate multi-round Batch API Toki Pona translation + CFG auto-repair (routing Val/Test to `gpt-6.1-terra` and Train to `gpt-6-luna`), persisting `ParagraphBatchState` and active OpenAI batch job IDs to JSON on disk so multi-hour rounds survive disconnects, plus optional 2–5% `back_translate()` spot-checks.
+  5. `pack` & `verify`: Run post-translation within-split dedup, `pack_splits()` into `data/shards/{train,val,test}.bin` + `manifest.json`, and `verify_shards(check_sha256=True, check_roundtrip=True)`.
+- **Async overlap with Session 5:** Once `modernize` / `translate` Batch jobs are submitted, build and smoke-test Session 5's AR LM in parallel while OpenAI processes the batches, then run the full Val/Test AR training as soon as `pack` completes.
+
+### 4.3 Train the Matched Reference AR LM (`src/ncmtp/train/train_ar_baseline.py`)
 - Upstream `evaluate.py` uses `gpt2-large` for Gen. PPL, which **cannot score Toki Pona**.
 - Train a small standard causal Transformer LM (same parameter budget as Preset S/M Generator, same strict ~350-token tokenizer, exact same Train/Val/Test split).
 - This reference AR model serves as both:
@@ -320,21 +339,22 @@ Because NCM provides **exact single-pass factorized log-probabilities** across a
 
 Every phase must pass its automated verification gate before proceeding:
 
-1. **Phase 1 Gate (Tokenizer & `lark` CFG Validator):**
+1. **[PASSED] Phase 1 Gate (Tokenizer & `lark` CFG Validator):**
    - `pytest tests/test_tokenizer.py tests/test_validator.py`: 100% exact round-trip across all lexicon words, legal proper nouns, punctuation, and edge cases; 100% rejection of illegal syllables (`ji/ti/wo/wu`, `nn/nm`, hiatus); `lark` CFG accepts valid clauses, `la o`, quoted dialogue, and short exclamations while rejecting structural errors (`mi li`/`sina li` including after `la`, missing `li` on 3rd-person subjects, `en` inside `e` objects, leading/bare `pi`, unbalanced quotes).
-2. **Phase 2 Gate (Fairy-Tale Corpus & AR Baseline):**
-   - Zero `tale_family_id` overlap across Train/Val/Test; 100% validator pass rate; back-translation spot-check passes; Reference AR LM converges cleanly on Val/Test.
-3. **Phase 3 Gate (Stage-1 Frozen Codec):**
+2. **[IN PROGRESS] Phase 2 Gate (Fairy-Tale Corpus & AR Baseline):**
+   - *Done:* Core data library (`clean.py`, `ingest.py`, `dataset.py`, `translate.py`, `batch.py`, `shards.py`), unit tests, and 4-model pilot bake-off + CFG calibration.
+   - *Remaining (Sessions 4E & 5):* Live Preset S corpus build via `scripts/build_corpus.py`, zero `tale_family_id` overlap across packed Train/Val/Test shards, 100% validator pass rate, back-translation spot-check, and Reference AR LM convergence on Val/Test.
+3. **[PLANNED] Phase 3 Gate (Stage-1 Frozen Codec):**
    - Val token reconstruction accuracy ≥ 97% on fairy tales *and* environment templates; zero collapsed codebook levels; `reconstruct_multiscales` mid-level (`0..4`) decodings preserve core semantics.
-4. **Phase 4 Gate (Stage-2A Base NCM):**
+4. **[PLANNED] Phase 4 Gate (Stage-2A Base NCM):**
    - Coarse-to-fine trajectories (`generate.py --trajectory`) produce coherent Toki Pona stories; AR-LM Gen. PPL competitive with matched AR baseline at 5–20× lower wall-clock latency; n-gram memorization rate stays low on Val prompts.
-5. **Phase 5 Gate (Embodied Core & Action Round-Trip):**
+5. **[PLANNED] Phase 5 Gate (Embodied Core & Action Round-Trip):**
    - 100% round-trip accuracy on canonical Toki Pona action schema via `canonical_action` `lark` CFG parsing; DAgger rollouts show steady task success improvement on held-out unseen layouts; world-model auxiliary head predicts next-tick sensory changes above persistence baseline.
-6. **Phase 6 Gate (Concept Channel & Wiretap):**
+6. **[PLANNED] Phase 6 Gate (Concept Channel & Wiretap):**
    - Multi-agent tasks succeed using direct coarse concept exchange (`levels 0..k`) without text decoding; experimenter wiretap accurately mirrors agent actions and intentions.
-7. **Phase 7 Gate (Preference Optimization):**
+7. **[PLANNED] Phase 7 Gate (Preference Optimization):**
    - Held-out preference win-rate increases on targeted behaviors without degrading Toki Pona validator pass rate or base task competence.
-8. **Phase 8 Gate (Sleep PEFT & Genetic Mating):**
+8. **[PLANNED] Phase 8 Gate (Sleep PEFT & Genetic Mating):**
    - Unit test verifies $\Delta W$-SVD / LoRA-FA merging has zero cross-term error; resting phase improves awake task score while frozen-base dreaming + KL keeps Toki Pona fluency stable; mated offspring (after maturation sleep) retain or combine parent skills across ≥ 5 generations without wiretap drift.
 
 ---
