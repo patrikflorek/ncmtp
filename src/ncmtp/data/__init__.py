@@ -1,5 +1,16 @@
-"""Fairy-tale dataset schema, deduplication, family-level splitting, and translation pipeline."""
+"""Fairy-tale dataset schema, cleaning, deduplication, family-level splitting, and translation."""
 
+from ncmtp.data.clean import (
+    build_proper_noun_map,
+    chunk_paragraphs,
+    clean_and_chunk_text,
+    normalize_typography,
+    split_sentences,
+    strip_editorial_artifacts,
+    strip_gutenberg_boilerplate,
+    tokiponize_name,
+    unwrap_paragraphs,
+)
 from ncmtp.data.dataset import (
     DatasetSplit,
     StoryRecord,
@@ -40,12 +51,21 @@ __all__ = [
     "TranslationStats",
     "TranslatorClient",
     "back_translate",
+    "build_proper_noun_map",
     "build_system_prompt",
+    "chunk_paragraphs",
+    "clean_and_chunk_text",
     "deduplicate_stories",
     "load_jsonl",
+    "normalize_typography",
     "save_jsonl",
     "split_by_tale_family",
+    "split_sentences",
+    "strip_editorial_artifacts",
+    "strip_gutenberg_boilerplate",
+    "tokiponize_name",
     "translate_paragraph_with_repair",
     "translate_story",
+    "unwrap_paragraphs",
     "verify_zero_family_leakage",
 ]
