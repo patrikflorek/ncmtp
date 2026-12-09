@@ -11,8 +11,13 @@ import pytest
 
 from ncmtp.data import (
     BATCH_ENDPOINT,
+    BATCH_STATE_SCHEMA_VERSION,
+    BatchJobInfo,
+    BatchRoundRecord,
+    BatchStageManifest,
     LLMResponse,
     OpenAIBatchDriver,
+    ParagraphBatchState,
     StoryRecord,
     TokenUsage,
     apply_modernize_batch_results,
@@ -21,11 +26,13 @@ from ncmtp.data import (
     build_modernize_system_prompt,
     build_modernize_user_prompt,
     build_system_prompt,
+    load_translate_state,
     make_custom_id,
     modernize_story,
     parse_batch_output_jsonl,
     parse_custom_id,
     process_translate_batch_round,
+    save_translate_state,
     write_batch_jsonl,
     write_modernize_batch_requests,
     write_translate_batch_requests,
@@ -195,7 +202,10 @@ def test_custom_id_and_batch_jsonl_sharding(tmp_path):
         tmp_path / "batch_in.jsonl",
         max_requests_per_file=2,
     )
-    assert [p.name for p in paths] == ["batch_in_part000.jsonl", "batch_in_part001.jsonl"]
+    assert [p.name for p in paths] == [
+        "batch_in_part000.jsonl",
+        "batch_in_part001.jsonl",
+    ]
     assert len(paths[0].read_text(encoding="utf-8").splitlines()) == 2
     assert len(paths[1].read_text(encoding="utf-8").splitlines()) == 1
 
@@ -367,10 +377,15 @@ def test_translate_batch_multi_round_cfg_repair_and_assembly(tmp_path, validator
     }
 
     # Verify repair request keeps static system prompt and includes exact Lark diagnostics
-    p1_repair = next(r for r in repair_r1 if r["custom_id"] == "tp::ozaki_001::p0001::r1")
+    p1_repair = next(
+        r for r in repair_r1 if r["custom_id"] == "tp::ozaki_001::p0001::r1"
+    )
     msgs = p1_repair["body"]["messages"]
     assert msgs[0]["content"] == static_sys
-    assert msgs[-2] == {"role": "assistant", "content": "mi li lukin e kili suli lon telo."}
+    assert msgs[-2] == {
+        "role": "assistant",
+        "content": "mi li lukin e kili suli lon telo.",
+    }
     assert "Grammar error" in msgs[-1]["content"]
     assert "'li'" in msgs[-1]["content"]
 
@@ -533,8 +548,14 @@ def test_openai_batch_driver_offline_lifecycle(tmp_path):
         tmp_path / "out.jsonl",
         error_output_path=tmp_path / "err.jsonl",
     )
-    assert out_p is not None and out_p.read_text(encoding="utf-8") == '{"custom_id":"ok"}\n'
-    assert err_p is not None and err_p.read_text(encoding="utf-8") == '{"custom_id":"err"}\n'
+    assert (
+        out_p is not None
+        and out_p.read_text(encoding="utf-8") == '{"custom_id":"ok"}\n'
+    )
+    assert (
+        err_p is not None
+        and err_p.read_text(encoding="utf-8") == '{"custom_id":"err"}\n'
+    )
 
     cancelled = driver.cancel_batch("batch_123")
     assert cancelled.status == "cancelling"
@@ -542,3 +563,256 @@ def test_openai_batch_driver_offline_lifecycle(tmp_path):
     # parse_batch_output_jsonl raises clearly on missing files
     with pytest.raises(FileNotFoundError):
         parse_batch_output_jsonl(tmp_path / "does_not_exist.jsonl")
+
+
+def test_translate_state_persistence_deduplicates_system_prompt_and_resumes_rounds(
+    tmp_path, validator
+):
+    stories = [
+        StoryRecord(
+            story_id="grimm_001",
+            tale_family_id="atu_709",
+            title="Snow White",
+            region="europe",
+            era="19th_century",
+            source_license="public_domain",
+            source_paragraphs=[
+                "A queen looked into a mirror.",
+                "A fox ran to the river.",
+            ],
+            modern_english_paragraphs=[
+                "A queen looked into a mirror.",
+                "A fox ran to the river.",
+            ],
+        )
+    ]
+    sys_prompt = build_system_prompt(validator.tokenizer)
+    _, states = write_translate_batch_requests(
+        stories,
+        tmp_path / "r0.jsonl",
+        model="gpt-6-luna",
+        system_prompt=sys_prompt,
+    )
+
+    # Round 0: p0 passes immediately; p1 fails with 'mi li' and queues Round 1 repair
+    r0_out = _write_fake_batch_output(
+        tmp_path / "r0_out.jsonl",
+        [
+            (
+                make_custom_id("tp", "grimm_001", 0, round_idx=0),
+                "meli lawa suli li lukin lon ilo jasima.",
+                None,
+            ),
+            (
+                make_custom_id("tp", "grimm_001", 1, round_idx=0),
+                "mi li tawa nasin telo.",
+                None,
+            ),
+        ],
+    )
+    repair_r1, counts_r0 = process_translate_batch_round(
+        states,
+        r0_out,
+        validator,
+        round_idx=0,
+        model="gpt-6-luna",
+        max_retries=2,
+    )
+    assert counts_r0 == {
+        "processed": 2,
+        "validated": 1,
+        "queued_for_repair": 1,
+        "exhausted_or_error": 0,
+    }
+    assert len(repair_r1) == 1
+
+    # Persist state across a simulated process restart
+    state_path = tmp_path / "translate_state.jsonl"
+    save_translate_state(states, state_path)
+
+    # Verify the shared system prompt appears only once in the serialized file (in _meta header)
+    raw_text = state_path.read_text(encoding="utf-8")
+    assert raw_text.count("CANONICAL FAIRY-TALE GLOSSARY") == 1
+    assert not state_path.with_suffix(".jsonl.tmp").exists()
+
+    reloaded = load_translate_state(state_path)
+    assert reloaded == states
+
+    # Resume Round 1 directly from reloaded state and assemble final stories
+    r1_out = _write_fake_batch_output(
+        tmp_path / "r1_out.jsonl",
+        [
+            (
+                make_custom_id("tp", "grimm_001", 1, round_idx=1),
+                "soweli loje sona li tawa nasin telo.",
+                None,
+            )
+        ],
+    )
+    repair_r2, counts_r1 = process_translate_batch_round(
+        reloaded,
+        r1_out,
+        validator,
+        round_idx=1,
+        model="gpt-6-luna",
+        max_retries=2,
+    )
+    assert repair_r2 == []
+    assert counts_r1["validated"] == 1
+
+    assembled, stats = assemble_translated_stories(
+        stories, reloaded, validator, translator_model="gpt-6-luna"
+    )
+    assert len(assembled) == 1
+    assert assembled[0].dropped_paragraph_indices == []
+    assert assembled[0].toki_pona_paragraphs == [
+        "meli lawa suli li lukin lon ilo jasima.",
+        "soweli loje sona li tawa nasin telo.",
+    ]
+    assert stats.first_pass_valid == 1
+    assert stats.repaired_valid == 1
+    assert stats.failed_paragraphs == 0
+
+
+def test_translate_state_persistence_handles_mixed_prompts_and_errors(tmp_path):
+    st_a = ParagraphBatchState(
+        story_id="s1",
+        para_idx=0,
+        source_text="hello",
+        messages=[
+            {"role": "system", "content": "SYS_A"},
+            {"role": "user", "content": "U1"},
+        ],
+        valid=True,
+        first_pass_valid=True,
+        toki_pona_text="toki!",
+        token_count=2,
+        attempts=1,
+        usage=TokenUsage(prompt_tokens=10, cached_tokens=5, completion_tokens=3),
+    )
+    st_b = ParagraphBatchState(
+        story_id="s2",
+        para_idx=0,
+        source_text="world",
+        messages=[
+            {"role": "system", "content": "SYS_B_CUSTOM"},
+            {"role": "user", "content": "U2"},
+        ],
+        errors=["bad word"],
+        attempts=1,
+    )
+    path = tmp_path / "mixed.jsonl"
+    save_translate_state({("s1", 0): st_a, ("s2", 0): st_b}, path)
+    loaded = load_translate_state(path)
+    assert loaded[("s1", 0)] == st_a
+    assert loaded[("s2", 0)] == st_b
+
+    # Missing file & corrupt schema version / count mismatch raise cleanly
+    with pytest.raises(FileNotFoundError):
+        load_translate_state(tmp_path / "missing.jsonl")
+
+    bad_ver = tmp_path / "bad_ver.jsonl"
+    bad_ver.write_text(
+        json.dumps({"_meta": True, "schema_version": 999, "num_paragraphs": 0}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="schema_version"):
+        load_translate_state(bad_ver)
+
+    bad_count = tmp_path / "bad_count.jsonl"
+    bad_count.write_text(
+        json.dumps(
+            {
+                "_meta": True,
+                "schema_version": BATCH_STATE_SCHEMA_VERSION,
+                "num_paragraphs": 5,
+                "shared_system_prompt": None,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="State count mismatch"):
+        load_translate_state(bad_count)
+
+
+def test_batch_stage_manifest_roundtrip_and_round_management(tmp_path):
+    manifest = BatchStageManifest(
+        stage="translate_val",
+        model="gpt-6.1-terra",
+        max_retries=2,
+        reasoning_effort="low",
+        temperature=None,
+    )
+    assert manifest.latest_round() is None
+    assert manifest.get_round(0) is None
+
+    r0 = BatchRoundRecord(
+        round_idx=0,
+        input_files=["r0_part000.jsonl", "r0_part001.jsonl"],
+        jobs=[
+            BatchJobInfo(
+                batch_id="batch_a",
+                status="completed",
+                input_file_id="file_a",
+                output_file_id="out_a",
+                request_counts={"total": 10, "completed": 10, "failed": 0},
+            ),
+            BatchJobInfo(
+                batch_id="batch_b",
+                status="in_progress",
+                input_file_id="file_b",
+                request_counts={"total": 5, "completed": 2, "failed": 0},
+            ),
+        ],
+    )
+    assert r0.is_submitted
+    assert not r0.all_terminal
+    assert not r0.all_completed
+
+    manifest.upsert_round(r0)
+    manifest_path = tmp_path / "stage_manifest.json"
+    manifest.save(manifest_path)
+
+    loaded = BatchStageManifest.load(manifest_path)
+    assert loaded.stage == "translate_val"
+    assert loaded.model == "gpt-6.1-terra"
+    assert loaded.temperature is None
+    assert loaded.latest_round() is not None
+    assert loaded.latest_round().round_idx == 0
+    assert loaded.get_round(0).jobs[0].batch_id == "batch_a"
+    assert loaded.get_round(0).jobs[1].status == "in_progress"
+
+    # Upserting round 0 updates in place; adding round 1 keeps rounds sorted
+    r0_done = BatchRoundRecord(
+        round_idx=0,
+        input_files=r0.input_files,
+        jobs=[
+            r0.jobs[0],
+            BatchJobInfo(
+                batch_id="batch_b",
+                status="completed",
+                input_file_id="file_b",
+                output_file_id="out_b",
+                request_counts={"total": 5, "completed": 5, "failed": 0},
+            ),
+        ],
+        output_files=["r0_out_0.jsonl", "r0_out_1.jsonl"],
+        processed=True,
+        summary={"processed": 15, "validated": 14, "queued_for_repair": 1},
+    )
+    assert r0_done.all_terminal
+    assert r0_done.all_completed
+
+    loaded.upsert_round(BatchRoundRecord(round_idx=1, input_files=["r1.jsonl"]))
+    loaded.upsert_round(r0_done)
+    loaded.save(manifest_path)
+
+    final = BatchStageManifest.load(manifest_path)
+    assert [r.round_idx for r in final.rounds] == [0, 1]
+    assert final.get_round(0).processed is True
+    assert final.latest_round().round_idx == 1
+    assert not final.latest_round().is_submitted
+
+    with pytest.raises(FileNotFoundError):
+        BatchStageManifest.load(tmp_path / "nope.json")

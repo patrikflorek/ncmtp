@@ -20,6 +20,7 @@ import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ from ncmtp.data.translate import (
 from ncmtp.tokenizer.validator import TokiPonaValidator
 
 BATCH_ENDPOINT = "/v1/chat/completions"
+BATCH_STATE_SCHEMA_VERSION = 1
 DEFAULT_MAX_REQUESTS_PER_FILE = 40_000
 
 _LANGUAGE_NAMES: dict[str, str] = {
@@ -80,7 +82,7 @@ def build_modernize_system_prompt() -> str:
         "4. Preserve character and place names consistently (using clean standard Latin "
         "spelling without stray OCR artifacts).\n"
         "5. Output ONLY a single clean paragraph in modern English using plain ASCII "
-        'punctuation (. , : ; ? ! " \' -). Do NOT include headings, commentary, notes, '
+        "punctuation (. , : ; ? ! \" ' -). Do NOT include headings, commentary, notes, "
         "bullet points, or markdown code fences."
     )
 
@@ -160,7 +162,9 @@ def modernize_story(
         ]
         resp = client.complete(messages, temperature=temperature, max_tokens=max_tokens)
         usage.add(resp.usage)
-        mod_text = " ".join(normalize_typography(_clean_model_output(resp.text)).split())
+        mod_text = " ".join(
+            normalize_typography(_clean_model_output(resp.text)).split()
+        )
         modern_paras.append(mod_text)
         prev_src = cleaned_src
 
@@ -292,7 +296,9 @@ def parse_batch_output_jsonl(
     paths: str | Path | Sequence[str | Path],
 ) -> tuple[dict[str, BatchResponseItem], TokenUsage]:
     """Parse one or more OpenAI Batch API output/error JSONL files into indexed responses."""
-    path_list = [Path(paths)] if isinstance(paths, (str, Path)) else [Path(p) for p in paths]
+    path_list = (
+        [Path(paths)] if isinstance(paths, (str, Path)) else [Path(p) for p in paths]
+    )
     items: dict[str, BatchResponseItem] = {}
     total_usage = TokenUsage()
 
@@ -308,7 +314,9 @@ def parse_batch_output_jsonl(
                 cid = str(row["custom_id"])
                 err_obj = row.get("error")
                 resp_obj = row.get("response") or {}
-                status_code = int(resp_obj.get("status_code") or (500 if err_obj else 200))
+                status_code = int(
+                    resp_obj.get("status_code") or (500 if err_obj else 200)
+                )
 
                 if err_obj is not None or status_code >= 400:
                     err_msg = (
@@ -454,7 +462,12 @@ def apply_modernize_batch_results(
             summary.total_paragraphs += 1
             cid = make_custom_id("mod", rec.story_id, idx, round_idx=0)
             item = responses.get(cid)
-            if item is not None and item.error is None and item.text and item.text.strip():
+            if (
+                item is not None
+                and item.error is None
+                and item.text
+                and item.text.strip()
+            ):
                 mod_text = " ".join(
                     normalize_typography(_clean_model_output(item.text)).split()
                 )
@@ -487,6 +500,36 @@ def apply_modernize_batch_results(
     return updated_records, summary
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _atomic_write_text(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def _usage_to_dict(usage: TokenUsage) -> dict[str, int]:
+    return {
+        "prompt_tokens": int(usage.prompt_tokens),
+        "cached_tokens": int(usage.cached_tokens),
+        "completion_tokens": int(usage.completion_tokens),
+    }
+
+
+def _usage_from_dict(data: Mapping[str, Any] | None) -> TokenUsage:
+    if not data:
+        return TokenUsage()
+    return TokenUsage(
+        prompt_tokens=int(data.get("prompt_tokens", 0)),
+        cached_tokens=int(data.get("cached_tokens", 0)),
+        completion_tokens=int(data.get("completion_tokens", 0)),
+    )
+
+
 @dataclass
 class ParagraphBatchState:
     """Tracks multi-round Batch API translation + CFG validator repair state per paragraph."""
@@ -503,6 +546,151 @@ class ParagraphBatchState:
     errors: list[str] = field(default_factory=list)
     usage: TokenUsage = field(default_factory=TokenUsage)
 
+    def to_dict(self, *, omit_system_prompt: str | None = None) -> dict[str, Any]:
+        """Serialize paragraph state to a JSON-safe dict, optionally deduplicating system prompt."""
+        omitted_sys = False
+        msgs = [dict(m) for m in self.messages]
+        if (
+            omit_system_prompt is not None
+            and msgs
+            and msgs[0].get("role") == "system"
+            and msgs[0].get("content") == omit_system_prompt
+        ):
+            msgs = msgs[1:]
+            omitted_sys = True
+
+        data: dict[str, Any] = {
+            "story_id": self.story_id,
+            "para_idx": int(self.para_idx),
+            "source_text": self.source_text,
+            "messages": msgs,
+            "valid": bool(self.valid),
+            "first_pass_valid": bool(self.first_pass_valid),
+            "toki_pona_text": self.toki_pona_text,
+            "token_count": int(self.token_count),
+            "attempts": int(self.attempts),
+            "errors": list(self.errors),
+            "usage": _usage_to_dict(self.usage),
+        }
+        if omitted_sys:
+            data["uses_shared_system_prompt"] = True
+        return data
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        shared_system_prompt: str | None = None,
+    ) -> ParagraphBatchState:
+        """Deserialize paragraph state, restoring shared system prompt if deduplicated."""
+        raw_msgs = data.get("messages") or []
+        msgs = [
+            {"role": str(m["role"]), "content": str(m["content"])} for m in raw_msgs
+        ]
+        if data.get("uses_shared_system_prompt"):
+            if shared_system_prompt is None:
+                raise ValueError(
+                    "ParagraphBatchState references a shared_system_prompt that was not provided"
+                )
+            msgs.insert(0, {"role": "system", "content": shared_system_prompt})
+
+        return cls(
+            story_id=str(data["story_id"]),
+            para_idx=int(data["para_idx"]),
+            source_text=str(data["source_text"]),
+            messages=msgs,
+            valid=bool(data.get("valid", False)),
+            first_pass_valid=bool(data.get("first_pass_valid", False)),
+            toki_pona_text=(
+                str(data["toki_pona_text"])
+                if data.get("toki_pona_text") is not None
+                else None
+            ),
+            token_count=int(data.get("token_count", 0)),
+            attempts=int(data.get("attempts", 0)),
+            errors=[str(e) for e in (data.get("errors") or [])],
+            usage=_usage_from_dict(data.get("usage")),
+        )
+
+
+def save_translate_state(
+    states: Mapping[tuple[str, int], ParagraphBatchState],
+    path: str | Path,
+) -> Path:
+    """Atomically save multi-round translation states to JSONL, deduplicating shared system prompts."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    ordered = [states[k] for k in sorted(states.keys())]
+    shared_sys: str | None = None
+    for st in ordered:
+        if st.messages and st.messages[0].get("role") == "system":
+            shared_sys = st.messages[0].get("content", "")
+            break
+
+    header = {
+        "_meta": True,
+        "schema_version": BATCH_STATE_SCHEMA_VERSION,
+        "num_paragraphs": len(ordered),
+        "shared_system_prompt": shared_sys,
+        "saved_at": _utc_now_iso(),
+    }
+
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(header, ensure_ascii=False) + "\n")
+        for st in ordered:
+            row = st.to_dict(omit_system_prompt=shared_sys)
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    tmp_path.replace(out_path)
+    return out_path
+
+
+def load_translate_state(
+    path: str | Path,
+) -> dict[tuple[str, int], ParagraphBatchState]:
+    """Load persisted multi-round translation states written by `save_translate_state`."""
+    in_path = Path(path)
+    if not in_path.is_file():
+        raise FileNotFoundError(f"Translation state file not found: {in_path}")
+
+    shared_sys: str | None = None
+    expected_count: int | None = None
+    states: dict[tuple[str, int], ParagraphBatchState] = {}
+
+    with in_path.open("r", encoding="utf-8") as f:
+        for line_no, raw_line in enumerate(f, start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if line_no == 1 and row.get("_meta"):
+                version = int(row.get("schema_version", -1))
+                if version != BATCH_STATE_SCHEMA_VERSION:
+                    raise ValueError(
+                        f"Unsupported batch state schema_version={version}; "
+                        f"expected {BATCH_STATE_SCHEMA_VERSION}"
+                    )
+                raw_sys = row.get("shared_system_prompt")
+                shared_sys = str(raw_sys) if raw_sys is not None else None
+                if "num_paragraphs" in row:
+                    expected_count = int(row["num_paragraphs"])
+                continue
+
+            st = ParagraphBatchState.from_dict(row, shared_system_prompt=shared_sys)
+            key = (st.story_id, st.para_idx)
+            if key in states:
+                raise ValueError(f"Duplicate paragraph state key in {in_path}: {key}")
+            states[key] = st
+
+    if expected_count is not None and len(states) != expected_count:
+        raise ValueError(
+            f"State count mismatch in {in_path}: loaded {len(states)}, "
+            f"header expects {expected_count}"
+        )
+    return states
+
 
 def build_translate_batch_requests(
     records: Sequence[StoryRecord],
@@ -515,9 +703,7 @@ def build_translate_batch_requests(
     reasoning_effort: str | None = "low",
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, int], ParagraphBatchState]]:
     """Build Round-0 Toki Pona translation Batch API requests and initial paragraph states."""
-    sys_prompt = (
-        system_prompt if system_prompt is not None else build_system_prompt()
-    )
+    sys_prompt = system_prompt if system_prompt is not None else build_system_prompt()
     requests: list[dict[str, Any]] = []
     states: dict[tuple[str, int], ParagraphBatchState] = {}
 
@@ -671,9 +857,7 @@ def process_translate_batch_round(
             st.messages.append(
                 {"role": "user", "content": _build_repair_prompt(st.errors)}
             )
-            next_cid = make_custom_id(
-                "tp", story_id, para_idx, round_idx=round_idx + 1
-            )
+            next_cid = make_custom_id("tp", story_id, para_idx, round_idx=round_idx + 1)
             repair_requests.append(
                 build_chat_batch_request(
                     next_cid,
@@ -765,6 +949,171 @@ class BatchJobInfo:
     def is_terminal(self) -> bool:
         return self.status in _TERMINAL_BATCH_STATUSES
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "batch_id": self.batch_id,
+            "status": self.status,
+            "input_file_id": self.input_file_id,
+            "output_file_id": self.output_file_id,
+            "error_file_id": self.error_file_id,
+            "request_counts": {str(k): int(v) for k, v in self.request_counts.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BatchJobInfo:
+        return cls(
+            batch_id=str(data["batch_id"]),
+            status=str(data["status"]),
+            input_file_id=str(data.get("input_file_id", "")),
+            output_file_id=(
+                str(data["output_file_id"])
+                if data.get("output_file_id") is not None
+                else None
+            ),
+            error_file_id=(
+                str(data["error_file_id"])
+                if data.get("error_file_id") is not None
+                else None
+            ),
+            request_counts={
+                str(k): int(v) for k, v in (data.get("request_counts") or {}).items()
+            },
+        )
+
+
+@dataclass
+class BatchRoundRecord:
+    """Tracks sharded input files, OpenAI batch IDs, and downloaded outputs for one round."""
+
+    round_idx: int
+    input_files: list[str] = field(default_factory=list)
+    jobs: list[BatchJobInfo] = field(default_factory=list)
+    output_files: list[str] = field(default_factory=list)
+    error_files: list[str] = field(default_factory=list)
+    processed: bool = False
+    summary: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def is_submitted(self) -> bool:
+        return len(self.jobs) > 0 and len(self.jobs) == len(self.input_files)
+
+    @property
+    def all_terminal(self) -> bool:
+        return bool(self.jobs) and all(job.is_terminal for job in self.jobs)
+
+    @property
+    def all_completed(self) -> bool:
+        return bool(self.jobs) and all(job.status == "completed" for job in self.jobs)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_idx": int(self.round_idx),
+            "input_files": [str(p) for p in self.input_files],
+            "jobs": [job.to_dict() for job in self.jobs],
+            "output_files": [str(p) for p in self.output_files],
+            "error_files": [str(p) for p in self.error_files],
+            "processed": bool(self.processed),
+            "summary": {str(k): int(v) for k, v in self.summary.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BatchRoundRecord:
+        return cls(
+            round_idx=int(data["round_idx"]),
+            input_files=[str(p) for p in (data.get("input_files") or [])],
+            jobs=[BatchJobInfo.from_dict(j) for j in (data.get("jobs") or [])],
+            output_files=[str(p) for p in (data.get("output_files") or [])],
+            error_files=[str(p) for p in (data.get("error_files") or [])],
+            processed=bool(data.get("processed", False)),
+            summary={str(k): int(v) for k, v in (data.get("summary") or {}).items()},
+        )
+
+
+@dataclass
+class BatchStageManifest:
+    """Resumable on-disk checkpoint tracking a multi-round OpenAI Batch API stage."""
+
+    stage: str
+    model: str
+    max_retries: int = 2
+    reasoning_effort: str | None = "low"
+    temperature: float | None = None
+    rounds: list[BatchRoundRecord] = field(default_factory=list)
+    completed: bool = False
+    schema_version: int = BATCH_STATE_SCHEMA_VERSION
+    created_at: str = field(default_factory=_utc_now_iso)
+    updated_at: str = field(default_factory=_utc_now_iso)
+
+    def get_round(self, round_idx: int) -> BatchRoundRecord | None:
+        for rec in self.rounds:
+            if rec.round_idx == round_idx:
+                return rec
+        return None
+
+    def latest_round(self) -> BatchRoundRecord | None:
+        if not self.rounds:
+            return None
+        return max(self.rounds, key=lambda r: r.round_idx)
+
+    def upsert_round(self, record: BatchRoundRecord) -> None:
+        for idx, existing in enumerate(self.rounds):
+            if existing.round_idx == record.round_idx:
+                self.rounds[idx] = record
+                self.updated_at = _utc_now_iso()
+                return
+        self.rounds.append(record)
+        self.rounds.sort(key=lambda r: r.round_idx)
+        self.updated_at = _utc_now_iso()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": int(self.schema_version),
+            "stage": self.stage,
+            "model": self.model,
+            "max_retries": int(self.max_retries),
+            "reasoning_effort": self.reasoning_effort,
+            "temperature": self.temperature,
+            "rounds": [r.to_dict() for r in self.rounds],
+            "completed": bool(self.completed),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BatchStageManifest:
+        version = int(data.get("schema_version", -1))
+        if version != BATCH_STATE_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported BatchStageManifest schema_version={version}; "
+                f"expected {BATCH_STATE_SCHEMA_VERSION}"
+            )
+        temp_raw = data.get("temperature")
+        effort_raw = data.get("reasoning_effort")
+        return cls(
+            stage=str(data["stage"]),
+            model=str(data["model"]),
+            max_retries=int(data.get("max_retries", 2)),
+            reasoning_effort=str(effort_raw) if effort_raw is not None else None,
+            temperature=float(temp_raw) if temp_raw is not None else None,
+            rounds=[BatchRoundRecord.from_dict(r) for r in (data.get("rounds") or [])],
+            completed=bool(data.get("completed", False)),
+            schema_version=version,
+            created_at=str(data.get("created_at", "")),
+            updated_at=str(data.get("updated_at", "")),
+        )
+
+    def save(self, path: str | Path) -> Path:
+        self.updated_at = _utc_now_iso()
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        return _atomic_write_text(Path(path), payload)
+
+    @classmethod
+    def load(cls, path: str | Path) -> BatchStageManifest:
+        in_path = Path(path)
+        if not in_path.is_file():
+            raise FileNotFoundError(f"Batch stage manifest not found: {in_path}")
+        return cls.from_dict(json.loads(in_path.read_text(encoding="utf-8")))
+
 
 def _parse_batch_job(raw_batch: Any) -> BatchJobInfo:
     counts_obj = getattr(raw_batch, "request_counts", None)
@@ -779,8 +1128,8 @@ def _parse_batch_job(raw_batch: Any) -> BatchJobInfo:
             if val is not None:
                 counts[key] = int(val)
     return BatchJobInfo(
-        batch_id=str(getattr(raw_batch, "id")),
-        status=str(getattr(raw_batch, "status")),
+        batch_id=str(raw_batch.id),
+        status=str(raw_batch.status),
         input_file_id=str(getattr(raw_batch, "input_file_id", "")),
         output_file_id=getattr(raw_batch, "output_file_id", None),
         error_file_id=getattr(raw_batch, "error_file_id", None),
