@@ -107,7 +107,13 @@ PRESET_S_SOURCES: tuple[SourceSpec, ...] = (
     _pg_source("jacobs_celtic_fairy", 7885, region="europe", era="traditional"),
     _pg_source("jacobs_more_celtic_fairy", 34453, region="europe", era="traditional"),
     _pg_source("jacobs_indian_fairy", 7128, region="south_asia", era="traditional"),
-    _pg_source("ozaki_japanese_fairy", 4018, region="east_asia", era="traditional"),
+    _pg_source(
+        "ozaki_japanese_fairy",
+        4018,
+        region="east_asia",
+        era="traditional",
+        heading_tags=("h2",),
+    ),
     _pg_source("wilhelm_chinese_fairy", 29939, region="east_asia", era="traditional"),
     _pg_source(
         "asbjornsen_norwegian", 8653, region="northern_europe", era="traditional"
@@ -176,6 +182,7 @@ BUILTIN_ATU_CROSSWALK: dict[str, str] = {
     "twelve brothers": "atu_451",
     "six swans": "atu_451",
     "traja zhavraneni bratia": "atu_451",
+    "traja zhavraneli bratia": "atu_451",
     "frog king": "atu_440",
     "frog prince": "atu_440",
     "frog king or iron heinrich": "atu_440",
@@ -200,6 +207,7 @@ BUILTIN_ATU_CROSSWALK: dict[str, str] = {
     "fox and the crow": "perry_124",
     "momotaro": "atu_302",
     "momotaro or the son of a peach": "atu_302",
+    "momotaro or the story of the son of a peach": "atu_302",
     "princess on the pea": "atu_704",
     "real princess": "atu_704",
     "how to tell a true princess": "atu_704",
@@ -247,6 +255,7 @@ _NON_STORY_TITLES: frozenset[str] = frozenset(
         "predslov",
         "poznamky",
         "doslov",
+        "slovenske povesti",
     }
 )
 
@@ -259,6 +268,11 @@ _LEADING_ARTICLE_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMBERED_HEADING_RE = re.compile(r"^(?:[IVXLCDM]+|\d{1,3})\.\s+\S+")
+_OCR_NOISE_CHARS_RE = re.compile(r"[$<>=&^\\{}~*+%]")
+_ARCHIVE_ATTRIBUTION_RE = re.compile(
+    r"^[.\s]*(?:Podal[ai]?|Rozpr[aá]val[ai]?|Zap[ií]sal[ai]?|\([S8]\s+obr[aá]zkom)"
+)
+_STANDALONE_PAGE_NUM_RE = re.compile(r"^\d{1,4}$")
 
 
 def _fold_ascii(text: str) -> str:
@@ -404,13 +418,31 @@ class _GutenbergHTMLParser(HTMLParser):
     """Minimal stdlib HTMLParser extracting (heading, paragraphs) sections from PG HTML."""
 
     _SKIP_TAGS: frozenset[str] = frozenset({"head", "script", "style", "sup", "nav"})
+    _VOID_TAGS: frozenset[str] = frozenset(
+        {
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        }
+    )
 
     def __init__(self, heading_tags: tuple[str, ...]):
         super().__init__(convert_charrefs=True)
         self.heading_tags = {t.lower() for t in heading_tags}
         self.sections: list[tuple[str, list[str]]] = []
 
-        self._skip_depth = 0
+        self._skip_stack: list[str] = []
         self._in_heading = False
         self._in_para = False
         self._heading_buf: list[str] = []
@@ -448,11 +480,13 @@ class _GutenbergHTMLParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         low = tag.lower()
-        if self._skip_depth > 0:
-            self._skip_depth += 1
+        if self._skip_stack:
+            if low not in self._VOID_TAGS:
+                self._skip_stack.append(low)
             return
         if self._should_skip_element(low, attrs):
-            self._skip_depth = 1
+            if low not in self._VOID_TAGS:
+                self._skip_stack.append(low)
             return
 
         if low in self.heading_tags:
@@ -465,10 +499,22 @@ class _GutenbergHTMLParser(HTMLParser):
         elif low == "br" and self._in_para:
             self._para_buf.append(" ")
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if self._skip_stack:
+            return
+        if low == "br" and self._in_para:
+            self._para_buf.append(" ")
+
     def handle_endtag(self, tag: str) -> None:
         low = tag.lower()
-        if self._skip_depth > 0:
-            self._skip_depth -= 1
+        if self._skip_stack:
+            if low in self._VOID_TAGS:
+                return
+            if low in self._skip_stack:
+                while self._skip_stack:
+                    if self._skip_stack.pop() == low:
+                        break
             return
 
         if self._in_heading and low in self.heading_tags:
@@ -483,7 +529,7 @@ class _GutenbergHTMLParser(HTMLParser):
                 self._current_paras.append(para)
 
     def handle_data(self, data: str) -> None:
-        if self._skip_depth > 0:
+        if self._skip_stack:
             return
         if self._in_heading:
             self._heading_buf.append(data)
@@ -576,9 +622,52 @@ def parse_gutenberg_html(
     return records
 
 
+def _is_ocr_noise_block(para: str) -> bool:
+    """Detect short OCR printer fleurons, stray symbols, or standalone page numbers."""
+    stripped = para.strip()
+    if not stripped:
+        return True
+    if _STANDALONE_PAGE_NUM_RE.fullmatch(stripped):
+        return True
+    letters = [ch for ch in stripped if ch.isalpha()]
+    if len(letters) < 3:
+        return True
+    if _OCR_NOISE_CHARS_RE.search(stripped) and len(stripped) <= 40:
+        return True
+    valid_chars = sum(
+        1 for ch in stripped if ch.isalpha() or ch.isspace() or ch in ".,!?:;'\"()-"
+    )
+    return (valid_chars / len(stripped)) < 0.70
+
+
+def _is_archive_attribution_line(para: str) -> bool:
+    """Return True for folklore source/narrator attribution or illustration markers."""
+    stripped = para.strip()
+    if not stripped or len(stripped) > 260:
+        return False
+    return bool(_ARCHIVE_ATTRIBUTION_RE.match(stripped))
+
+
+def _is_archive_title_candidate(para: str) -> bool:
+    """Return True if para looks like a short, non-noise title line before an attribution."""
+    stripped = para.strip()
+    words = stripped.split()
+    if not (1 <= len(words) <= 12) or len(stripped) > 100:
+        return False
+    if _is_ocr_noise_block(stripped) or _is_archive_attribution_line(stripped):
+        return False
+    # Exclude dialogue quotes and mid-sentence fragments
+    if stripped[0] in '",;' or stripped.endswith((",", ";")):
+        return False
+    return True
+
+
 def _is_archive_heading(para: str, heading_pattern: re.Pattern[str] | None) -> bool:
     if heading_pattern is not None:
         return bool(heading_pattern.match(para))
+
+    if _is_ocr_noise_block(para) or _OCR_NOISE_CHARS_RE.search(para):
+        return False
 
     words = para.split()
     if not (1 <= len(words) <= 12):
@@ -623,14 +712,36 @@ def parse_archive_text(
     current_title: str | None = None
     current_paras: list[str] = []
 
-    for para in paragraphs:
+    idx = 0
+    n_paras = len(paragraphs)
+    while idx < n_paras:
+        para = paragraphs[idx]
+        next_para = paragraphs[idx + 1] if (idx + 1) < n_paras else ""
+
+        # Attribution-anchored title detection (e.g. 19th-c. Dobšinský "Title." + "Podal ...")
+        if (
+            compiled_pat is None
+            and _is_archive_title_candidate(para)
+            and _is_archive_attribution_line(next_para)
+        ):
+            if current_title is not None:
+                sections.append((current_title, current_paras))
+            current_title = para.strip(" .:-(\"*'")
+            current_paras = []
+            idx += 1
+            # Skip consecutive attribution / "(S obrázkom)" metadata lines
+            while idx < n_paras and _is_archive_attribution_line(paragraphs[idx]):
+                idx += 1
+            continue
+
         if _is_archive_heading(para, compiled_pat):
             if current_title is not None:
                 sections.append((current_title, current_paras))
             current_title = para.strip(" .:-")
             current_paras = []
-        elif current_title is not None:
+        elif current_title is not None and not _is_ocr_noise_block(para):
             current_paras.append(para)
+        idx += 1
 
     if current_title is not None:
         sections.append((current_title, current_paras))

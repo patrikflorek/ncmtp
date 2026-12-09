@@ -26,7 +26,7 @@ _PG_END_RE = re.compile(
 )
 _GOOGLE_ARCHIVE_START_RE = re.compile(
     r"(?is)^.*?(?:this\s+is\s+a\s*digital\s+copy|google\s+book\s+search)"
-    r".*?(?:usage\s+guidelines|non-commercial\s+use|automated\s+querying)"
+    r".*?(?:about\s+google\s+book\s+sc?arch|usage\s+guidelines|non[\s-]+commercial\s+use|automated\s+querying)"
     r"[^\n]*(?:\n[^\n]+)*?(?:\n[ \t]*\n+)"
 )
 
@@ -84,7 +84,9 @@ _LIGATURES: tuple[tuple[str, str], ...] = (
     ("\ufb04", "ffl"),
 )
 _EM_DASH_RE = re.compile(r"[ \t]*(?:\u2014|--+)[ \t]*")
-_DEHYPHENATE_RE = re.compile(r"([^\W\d_]+)-[ \t]*\n[ \t]*([a-z\u00df-\u00ff\u0100-\u024f])")
+_DEHYPHENATE_RE = re.compile(
+    r"([^\W\d_]+)-[ \t]*\n[ \t]*([a-z\u00df-\u00ff\u0100-\u024f])"
+)
 _SENTENCE_END_RE = re.compile(r'([.!?]+)(["\')\]]*)(?=\s+|$)')
 _WORD_BEFORE_DOT_RE = re.compile(r"([^\W\d_]+)$")
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[;:,])\s+|\s+-\s+")
@@ -211,7 +213,7 @@ def strip_gutenberg_boilerplate(text: str) -> str:
         cleaned = cleaned[: end_match.start()]
 
     # Conservatively strip Google Books / Internet Archive digitization preface at file start
-    head = cleaned[:4000]
+    head = cleaned[:6000]
     archive_match = _GOOGLE_ARCHIVE_START_RE.match(head)
     if archive_match:
         cleaned = cleaned[archive_match.end() :]
@@ -290,7 +292,7 @@ def split_sentences(text: str) -> list[str]:
 
         # Look ahead past whitespace and opening quotes/parens to inspect the next character
         look = end_pos
-        while look < n and cleaned[look] in ' \t"\'([':
+        while look < n and cleaned[look] in " \t\"'([":
             look += 1
         if look >= n:
             continue
@@ -345,9 +347,7 @@ def _split_oversized_sentence(sentence: str, max_words: int) -> list[str]:
             return packed
 
     words = sentence.split()
-    return [
-        " ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)
-    ]
+    return [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
 
 
 def chunk_paragraphs(

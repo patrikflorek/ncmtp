@@ -187,6 +187,83 @@ def test_parse_archive_text_extracts_slovak_dobsinsky_tales():
     assert "sedem malých kozliatok" in kozliatka.text("source")
 
 
+def test_parse_gutenberg_html_handles_void_tags_in_head_and_pg_header():
+    """Regression test from live PG HTML5 fetch (Ozaki #4018 / Grimm #5314)."""
+    html5 = """<!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="generator" content="Ebookmaker">
+      <link rel="icon" href="cover.jpg">
+      <style>body { color: black; }</style>
+    </head>
+    <body>
+      <header class="pg-boilerplate pgheader" id="pg-header">
+        <h2 id="pg-header-heading">The Project Gutenberg eBook of Japanese Fairy Tales</h2>
+        <div id="pg-machine-header">
+          <p><strong>Author</strong>: Yei Theodora Ozaki</p>
+          <br>
+          <p>Release date<br>May 1, 2003</p>
+        </div>
+      </header>
+      <h3>TO<br>ELEANOR MARION-CRAWFORD.</h3>
+      <p>I dedicate this book to you with warm gratitude and fond memories of those long summer days
+      spent by the sea listening to traditional stories from old Japan and sharing tales together.</p>
+      <h2>MOMOTARO, OR THE STORY OF THE SON OF A PEACH</h2>
+      <p>Long, long ago there lived an old man and an old woman in a quiet mountain village in Japan.
+      One morning the old woman went down to the river to wash clothes and saw a giant peach floating
+      swiftly down the clear stream toward her feet.</p>
+      <footer id="pg-footer" class="pg-boilerplate"><h2>THE FULL PROJECT GUTENBERG LICENSE</h2></footer>
+    </body>
+    </html>
+    """
+    spec = get_source_spec("ozaki_japanese_fairy")
+    records = parse_gutenberg_html(
+        html5, spec, min_words=20, target_words=60, max_words=90
+    )
+    assert len(records) == 1
+    assert records[0].title == "MOMOTARO, OR THE STORY OF THE SON OF A PEACH"
+    assert records[0].tale_family_id == "atu_302"
+    assert "giant peach" in records[0].text("source")
+
+
+def test_parse_archive_text_ignores_ocr_fleurons_and_detects_attribution_titles():
+    """Regression test from live Dobšinský Internet Archive OCR scan."""
+    sample_ocr = (
+        "Google\n\n"
+        "This is adigital copy of a book preserved for generations.\n\n"
+        "About Google Book Scarch\n"
+        "You can search through the full text on books.google.com\n\n"
+        "SLOVENSKÉ POVESTI.\n\n"
+        "Toto je úvodná strana knihy bez príbehu.\n\n"
+        "-S<S$$B>Í\n\n"
+        "Traja zhavranelí bratia.\n\n"
+        "Podal Pavol Dobšinský z Gemerskej.\n\n"
+        "(S obrázkom.)\n\n"
+        "Mala raz jedna chudobná matka troch synov a jednu malú dcérku, ktorá vyrastala "
+        "v tichom domčeku na kraji veľkej hory. Jedného dňa sa bratia premenili na čierne "
+        "havrany a odleteli ďaleko za vysoké vrchy.\n\n"
+        "12\n\n"
+        "KEŠ&E>3\n\n"
+        "Keď sestra vyrástla, vydala sa na dlhú cestu po šírom svete, aby našla svojich "
+        "zakliatych bratov a vyslobodila ich zo zlého kúzla, ktoré ich držalo v zajatí.\n"
+    )
+    spec = get_source_spec("dobsinsky_povesti_1_4")
+    records = parse_archive_text(
+        sample_ocr, spec, min_words=20, target_words=60, max_words=90
+    )
+    assert len(records) == 1
+    rec = records[0]
+    assert rec.title == "Traja zhavranelí bratia"
+    assert rec.tale_family_id == "atu_451"
+    body = rec.text("source")
+    assert "Podal Pavol" not in body
+    assert "(S obrázkom.)" not in body
+    assert "KEŠ&E>3" not in body
+    assert "Mala raz jedna chudobná matka" in body
+    assert "vyslobodila ich zo zlého kúzla" in body
+
+
 def test_ingest_sources_deduplicates_and_preserves_family_isolation(tmp_path):
     shared_story_body = (
         "Once upon a time a poor woodcutter lived near a tall dark forest with his two clever "
