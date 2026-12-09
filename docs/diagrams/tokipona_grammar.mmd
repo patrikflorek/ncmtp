@@ -1,0 +1,178 @@
+%%{init: {'flowchart': {'nodeSpacing': 28, 'rankSpacing': 42}}}%%
+flowchart TB
+    %% =========================================================
+    %% 1. Document & Segments
+    %% =========================================================
+    subgraph Document["1. Document &amp; Segments"]
+        direction TB
+        start(["<b>start</b><br/>NEWLINE* (ended_segment+ final_segment? | final_segment) NEWLINE*"])
+
+        ended_segment["<b>ended_segment</b> (9 alts)<br/>1. statement sentence_end NEWLINE*<br/>2. exclamation_phrase exclaim_end NEWLINE*<br/>3. statement (COMMA phrase)? COLON NEWLINE* quoted_block sentence_end? NEWLINE*<br/>4. statement (COMMA phrase)? COLON NEWLINE* statement sentence_end NEWLINE*<br/>5. statement (COMMA phrase)? COLON NEWLINE* exclamation_phrase exclaim_end NEWLINE*<br/>6. quoted_block sentence_end? NEWLINE*<br/>7. quoted_block statement sentence_end NEWLINE*<br/>8. quoted_block statement (COMMA | COLON) NEWLINE* quoted_block sentence_end? NEWLINE*<br/>9. paren_block NEWLINE*"]
+
+        final_segment["<b>final_segment</b> (5 alts)<br/>1. statement<br/>2. statement (COMMA phrase)? COLON NEWLINE* quoted_block<br/>3. statement (COMMA phrase)? COLON NEWLINE* statement<br/>4. quoted_block statement<br/>5. quoted_block statement (COMMA | COLON) NEWLINE* quoted_block"]
+
+        terminators["<b>Terminators</b><br/><b>sentence_end</b>: DOT | BANG | QMARK | SEMI | DASH | NEWLINE<br/><b>exclaim_end</b>: BANG | QMARK<br/><b>quote_end</b>: DOT | BANG | QMARK | SEMI | DASH | NEWLINE"]
+
+        start --> ended_segment
+        start --> final_segment
+        ended_segment --> terminators
+    end
+
+    %% =========================================================
+    %% 2. Quoted Dialogue & Parentheses
+    %% =========================================================
+    subgraph Quotes["2. Quoted Dialogue &amp; Parentheses"]
+        direction TB
+        quoted_block["<b>quoted_block</b><br/>OPEN_QUOTE quote_body CLOSE_QUOTE<br/>| te_quote"]
+        te_quote["<b>te_quote</b><br/>TE quote_body TO"]
+        quote_body["<b>quote_body</b><br/>NEWLINE* (quote_ended+ quote_final? | quote_final) NEWLINE*"]
+        quote_ended["<b>quote_ended</b> (4 alts)<br/>1. statement quote_end NEWLINE*<br/>2. exclamation_phrase exclaim_end NEWLINE*<br/>3. statement (COMMA phrase)? COLON NEWLINE* te_quote quote_end? NEWLINE*<br/>4. statement (COMMA phrase)? COLON NEWLINE* statement quote_end NEWLINE*"]
+        quote_final["<b>quote_final</b> (3 alts)<br/>1. statement COMMA?<br/>2. statement (COMMA phrase)? COLON NEWLINE* te_quote<br/>3. statement (COMMA phrase)? COLON NEWLINE* statement COMMA?"]
+        paren_block["<b>paren_block</b><br/>LPAREN (clause | phrase) sentence_end? RPAREN"]
+
+        quoted_block --> quote_body
+        quoted_block --> te_quote
+        te_quote --> quote_body
+        quote_body --> quote_ended
+        quote_body --> quote_final
+    end
+
+    %% =========================================================
+    %% 3. Statements & Clauses (Toki Pona Particle Skeleton)
+    %% =========================================================
+    subgraph Clauses["3. Statements &amp; Clauses (Particle Skeleton)"]
+        direction TB
+        statement["<b>statement</b><br/>clause | single_word_reply<br/><i>single_word_reply</i>: head_word"]
+        exclamation_phrase["<b>exclamation_phrase</b><br/>phrase"]
+
+        clause["<b>clause</b><br/>1. discourse_prefix? vocative_prefix? la_prefix* core_clause<br/>2. discourse_prefix? vocative_standalone"]
+
+        clause_prefixes["<b>Clause Prefixes</b><br/><b>discourse_prefix</b>: (TASO | INTERJ) COMMA?<br/><b>vocative_prefix</b>: subject O COMMA<br/><b>vocative_standalone</b>: subject O<br/><b>la_prefix</b>: (core_clause | phrase) LA COMMA?"]
+
+        core_clause["<b>core_clause</b><br/>mi_sina_clause | third_person_clause | imperative_clause"]
+
+        mi_sina_clause["<b>mi_sina_clause</b> <i>(bare mi/sina forbids initial li)</i><br/>1. MI_SINA predicate_body (COMMA? (LI | ANU LI) predicate_body)*<br/>2. MI_SINA O predicate_body (COMMA? (O | ANU O) predicate_body)*"]
+
+        third_person_clause["<b>third_person_clause</b> <i>(requires li or o)</i><br/>1. third_person_subject LI predicate_body (COMMA? (LI | ANU LI) predicate_body)*<br/>2. third_person_subject O predicate_body (COMMA? (O | ANU O) predicate_body)*"]
+
+        imperative_clause["<b>imperative_clause</b><br/>O predicate_body (COMMA? (O | ANU O) predicate_body)*"]
+
+        statement --> clause
+        clause --> clause_prefixes
+        clause --> core_clause
+        clause_prefixes -.->|"la_prefix"| core_clause
+        core_clause --> mi_sina_clause
+        core_clause --> third_person_clause
+        core_clause --> imperative_clause
+    end
+
+    %% =========================================================
+    %% 4. Subjects, Predicates & Objects
+    %% =========================================================
+    subgraph Subjects["4a. Subjects"]
+        direction TB
+        subject["<b>subject</b><br/>compound_subject | phrase"]
+        third_person_subject["<b>third_person_subject</b><br/>compound_subject | non_bare_mi_sina_phrase"]
+        compound_subject["<b>compound_subject</b><br/>phrase ((EN | ANU) phrase)+"]
+
+        subject --> compound_subject
+        third_person_subject --> compound_subject
+    end
+
+    subgraph Predicates["4b. Predicates &amp; Objects"]
+        direction TB
+        predicate_body["<b>predicate_body</b> &amp; <b>pred_item</b><br/><b>predicate_body</b>: pred_item (ANU pred_item)*<br/><b>pred_item</b>: phrase object_group*"]
+        object_chain["<b>Objects (e-phrases)</b><br/><b>object_group</b>: E object_expr<br/><b>object_expr</b>: obj_item (ANU obj_item)*<br/><b>obj_item</b>: phrase | te_quote"]
+
+        predicate_body --> object_chain
+    end
+
+    %% =========================================================
+    %% 5. Phrases, pi-Groups & Word Classes
+    %% =========================================================
+    subgraph Phrases["5. Phrases, pi-Groups &amp; Word Classes"]
+        direction TB
+        non_bare_mi_sina_phrase["<b>non_bare_mi_sina_phrase</b><br/>1. non_mi_sina_head mod_word* pi_group* paren_block?<br/>2. MI_SINA mod_word+ pi_group* paren_block?<br/>3. MI_SINA pi_group+ paren_block?"]
+        phrase["<b>phrase</b><br/>head_word mod_word* pi_group* paren_block?"]
+        pi_group["<b>pi_group</b> <i>(requires &ge;2 modifiers)</i><br/>PI mod_word mod_word+"]
+        word_classes["<b>Word Classes</b><br/><b>non_mi_sina_head</b>: CONTENT | TASO | INTERJ<br/><b>head_word</b>: CONTENT | MI_SINA | TASO | INTERJ<br/><b>mod_word</b>: CONTENT | MI_SINA | TASO | INTERJ | PROPER | te_quote"]
+
+        non_bare_mi_sina_phrase --> pi_group
+        non_bare_mi_sina_phrase --> word_classes
+        phrase --> pi_group
+        phrase --> word_classes
+        pi_group --> word_classes
+    end
+
+    %% =========================================================
+    %% 6. Declared Terminals (26 tokens from validator.py)
+    %% =========================================================
+    subgraph Terminals["6. Declared Terminals (26 tokens)"]
+        direction LR
+        term_words["<b>Word Classes (5)</b><br/>CONTENT <i>(v1.json words)</i><br/>PROPER <i>(Capitalized syllables)</i><br/>MI_SINA <i>(mi, sina)</i><br/>TASO <i>(taso)</i><br/>INTERJ <i>(a, n, oke, wa)</i>"]
+        term_particles["<b>Particles (9)</b><br/>LI, E, PI, LA, O,<br/>EN, ANU, TE, TO"]
+        term_punct["<b>Punctuation &amp; Whitespace (12)</b><br/>DOT, BANG, QMARK, COMMA,<br/>COLON, SEMI, DASH, LPAREN, RPAREN,<br/>OPEN_QUOTE, CLOSE_QUOTE, NEWLINE"]
+    end
+
+    %% =========================================================
+    %% Cross-Layer Connections (Solid = Top-Down, Dashed = Recursion/Inline)
+    %% =========================================================
+    ended_segment --> quoted_block
+    ended_segment --> paren_block
+    ended_segment --> statement
+    ended_segment --> exclamation_phrase
+
+    final_segment --> quoted_block
+    final_segment --> statement
+
+    quote_ended --> statement
+    quote_ended --> exclamation_phrase
+    quote_final --> statement
+    paren_block -.->|"clause / phrase"| clause
+
+    clause_prefixes --> subject
+    mi_sina_clause --> predicate_body
+    third_person_clause --> third_person_subject
+    third_person_clause --> predicate_body
+    imperative_clause --> predicate_body
+
+    third_person_subject --> non_bare_mi_sina_phrase
+    subject --> phrase
+    compound_subject --> phrase
+    predicate_body --> phrase
+    object_chain --> phrase
+    exclamation_phrase --> phrase
+    word_classes -.->|"lexed tokens"| term_words
+
+    %% Inline recursive links back to Quotes / Parens
+    object_chain -.->|"te_quote"| te_quote
+    word_classes -.->|"mod_word: te_quote"| te_quote
+    phrase -.->|"optional"| paren_block
+    non_bare_mi_sina_phrase -.->|"optional"| paren_block
+
+    %% =========================================================
+    %% High-Contrast Styling (Legible in Light & Dark Themes)
+    %% =========================================================
+    classDef entry fill:#e0e7ff,stroke:#3730a3,stroke-width:2px,color:#1e1b4b
+    classDef doc fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
+    classDef quote fill:#ccfbf1,stroke:#0f766e,stroke-width:1.5px,color:#134e4a
+    classDef clauseCls fill:#fef3c7,stroke:#b45309,stroke-width:1.5px,color:#451a03
+    classDef subjPred fill:#ede9fe,stroke:#6d28d9,stroke-width:1.5px,color:#2e1065
+    classDef phraseCls fill:#dcfce7,stroke:#15803d,stroke-width:1.5px,color:#14532d
+    classDef termCls fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#0f172a
+
+    class start entry
+    class ended_segment,final_segment,terminators doc
+    class quoted_block,te_quote,quote_body,quote_ended,quote_final,paren_block quote
+    class statement,exclamation_phrase,clause,clause_prefixes,core_clause,mi_sina_clause,third_person_clause,imperative_clause clauseCls
+    class subject,third_person_subject,compound_subject,predicate_body,object_chain subjPred
+    class non_bare_mi_sina_phrase,phrase,pi_group,word_classes phraseCls
+    class term_words,term_particles,term_punct termCls
+
+    style Document fill:#f0f9ff,stroke:#7dd3fc,color:#0c4a6e
+    style Quotes fill:#f0fdfa,stroke:#5eead4,color:#134e4a
+    style Clauses fill:#fffbeb,stroke:#fcd34d,color:#451a03
+    style Subjects fill:#f5f3ff,stroke:#c4b5fd,color:#2e1065
+    style Predicates fill:#f5f3ff,stroke:#c4b5fd,color:#2e1065
+    style Phrases fill:#f0fdf4,stroke:#86efac,color:#14532d
+    style Terminals fill:#f8fafc,stroke:#cbd5e1,color:#0f172a
