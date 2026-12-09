@@ -12,15 +12,18 @@ Implements Phase 2 (Section 4.2) of PLAN.md:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 from ncmtp.data.dataset import StoryRecord
 from ncmtp.tokenizer.tokipona_tokenizer import TokiPonaTokenizer
 from ncmtp.tokenizer.validator import TokiPonaValidator
+
+logger = logging.getLogger(__name__)
 
 # Canonical fairy-tale concept glossary: (English concept, strict Toki Pona phrase).
 # Every phrase uses only v1.json words and is unit-tested against TokiPonaTokenizer
@@ -60,35 +63,55 @@ FAIRY_TALE_GLOSSARY: tuple[tuple[str, str], ...] = (
 # Every exemplar is automatically unit-tested against TokiPonaValidator (mode="prose").
 FAIRY_TALE_EXEMPLARS: tuple[tuple[str, str], ...] = (
     (
-        "Once upon a time, a young girl named Elena lived near a great forest. "
-        "On a tall mountain stood a stone castle where a great king ruled.",
-        "tenpo pini suli la, meli lili Elena li lon poka pi ma kasi suli. "
-        "tomo kiwen suli li lon nena ma suli. jan lawa suli li lawa e ma ni.",
+        (
+            "Once upon a time, a young girl named Elena lived near a great forest. "
+            "On a tall mountain stood a stone castle where a great king ruled."
+        ),
+        (
+            "tenpo pini suli la, meli lili Elena li lon poka pi ma kasi suli. "
+            "tomo kiwen suli li lon nena ma suli. jan lawa suli li lawa e ma ni."
+        ),
     ),
     (
-        'The witch looked into her magic mirror and said, "Mirror, tell me the truth! '
-        'Who is the wisest person in this land?"',
-        "jan usawi li lukin lon ilo jasima usawi ona li toki e ni: "
-        '"ilo jasima o, o toki e sona lon tawa mi! jan seme li sona mute lon ma ni?"',
+        (
+            'The witch looked into her magic mirror and said, "Mirror, tell me the truth! '
+            'Who is the wisest person in this land?"'
+        ),
+        (
+            "jan usawi li lukin lon ilo jasima usawi ona li toki e ni: "
+            '"ilo jasima o, o toki e sona lon tawa mi! jan seme li sona mute lon ma ni?"'
+        ),
     ),
     (
-        "When night fell, a great fire dragon came out of the dark cave. "
-        "The prince and his brave friend took their swords and protected the village.",
-        "tenpo pimeja li kama la, akesi suli seli li kama weka tan lupa pimeja. "
-        "mije lili pi jan lawa en jan pona wawa ona li lanpan e ilo utala palisa "
-        "li awen pona e kulupu tomo lili.",
+        (
+            "When night fell, a great fire dragon came out of the dark cave. "
+            "The prince and his brave friend took their swords and protected the village."
+        ),
+        (
+            "tenpo pimeja li kama la, akesi suli seli li kama weka tan lupa pimeja. "
+            "mije lili pi jan lawa en jan pona wawa ona li lanpan e ilo utala palisa "
+            "li awen pona e kulupu tomo lili."
+        ),
     ),
     (
-        '"I found three sweet fruits by the river," said the clever red fox. '
-        '"However, I will not share them with a lazy wolf."',
-        '"mi lukin e kili suwi tu wan lon poka pi nasin telo," soweli loje sona li toki. '
-        '"taso, mi pana ala e ona tawa soweli alasa pimeja."',
+        (
+            '"I found three sweet fruits by the river," said the clever red fox. '
+            '"However, I will not share them with a lazy wolf."'
+        ),
+        (
+            '"mi lukin e kili suwi tu wan lon poka pi nasin telo," soweli loje sona li toki. '
+            '"taso, mi pana ala e ona tawa soweli alasa pimeja."'
+        ),
     ),
     (
-        "Old mother Tomasina brewed a healing potion from forest mushrooms and gave it "
-        "to the child. Because of her kindness, everyone lived in peace.",
-        "mama majuna Tomasina li pali e telo misikeke tan soko pi ma kasi suli "
-        "li pana e ona tawa jan lili. tan pilin pona ona la, jan ale li lon pona.",
+        (
+            "Old mother Tomasina brewed a healing potion from forest mushrooms and gave it "
+            "to the child. Because of her kindness, everyone lived in peace."
+        ),
+        (
+            "mama majuna Tomasina li pali e telo misikeke tan soko pi ma kasi suli "
+            "li pana e ona tawa jan lili. tan pilin pona ona la, jan ale li lon pona."
+        ),
     ),
 )
 
@@ -202,12 +225,24 @@ def _resolve_api_key(api_key: str | None, api_key_env: str) -> str:
         return env_val
     try:
         from google.colab import userdata  # type: ignore[import-not-found]
+    except ImportError:
+        userdata = None
 
-        secret_val = userdata.get(api_key_env)
-        if secret_val:
-            return str(secret_val)
-    except Exception:
-        pass
+    if userdata is not None:
+        colab_errors = (
+            getattr(userdata, "SecretNotFoundError", LookupError),
+            getattr(userdata, "NotebookAccessError", PermissionError),
+            getattr(userdata, "TimeoutException", TimeoutError),
+            RuntimeError,
+            OSError,
+        )
+        try:
+            secret_val = userdata.get(api_key_env)
+        except colab_errors as exc:
+            logger.debug("Colab userdata lookup failed for %s: %s", api_key_env, exc)
+        else:
+            if secret_val:
+                return str(secret_val)
     raise ValueError(
         f"Missing API key: set environment variable {api_key_env!r} "
         "(or add it to Colab Secrets) before calling OpenAICompatibleClient."
@@ -384,12 +419,22 @@ def _build_user_prompt(
     source_paragraph: str,
     previous_source: str | None = None,
     previous_toki_pona: str | None = None,
+    proper_noun_map: Mapping[str, str] | None = None,
 ) -> str:
     sections: list[str] = []
+    if proper_noun_map:
+        noun_lines = [
+            "STORY PROPER-NOUN MAP (use these exact tokiponized names consistently):"
+        ]
+        for orig, tp_name in proper_noun_map.items():
+            noun_lines.append(f"- {orig} -> {tp_name}")
+        sections.append("\n".join(noun_lines))
     if previous_source or previous_toki_pona:
         ctx_lines = [
-            "PREVIOUS PARAGRAPH CONTEXT (for character name & continuity consistency ONLY; "
-            "do NOT re-translate):"
+            (
+                "PREVIOUS PARAGRAPH CONTEXT (for character name & continuity consistency ONLY; "
+                "do NOT re-translate):"
+            )
         ]
         if previous_source:
             ctx_lines.append(f"English: {previous_source.strip()}")
@@ -421,6 +466,7 @@ def translate_paragraph_with_repair(
     system_prompt: str | None = None,
     previous_source: str | None = None,
     previous_toki_pona: str | None = None,
+    proper_noun_map: Mapping[str, str] | None = None,
     max_retries: int = 2,
     temperature: float | None = 0.2,
     max_tokens: int | None = None,
@@ -446,6 +492,7 @@ def translate_paragraph_with_repair(
                 cleaned_source,
                 previous_source=previous_source,
                 previous_toki_pona=previous_toki_pona,
+                proper_noun_map=proper_noun_map,
             ),
         },
     ]
@@ -525,9 +572,12 @@ def translate_story(
 
     prev_source: str | None = None
     prev_tp: str | None = None
+    input_paragraphs = record.translation_input_paragraphs()
+    noun_map = record.proper_noun_map or None
 
-    for idx, src_para in enumerate(record.source_paragraphs):
+    for idx, src_para in enumerate(input_paragraphs):
         if not src_para.strip():
+            dropped_indices.append(idx)
             continue
         res = translate_paragraph_with_repair(
             src_para,
@@ -536,6 +586,7 @@ def translate_story(
             system_prompt=sys_prompt,
             previous_source=prev_source if use_previous_context else None,
             previous_toki_pona=prev_tp if use_previous_context else None,
+            proper_noun_map=noun_map,
             max_retries=max_retries,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -552,11 +603,16 @@ def translate_story(
 
     joined_tp = "\n".join(tp_paragraphs)
     token_count = len(validator.tokenizer.encode(joined_tp)) if joined_tp else 0
+    model_name = getattr(client, "model", "") or record.translator_model
 
     translated_record = replace(
         record,
         source_paragraphs=list(record.source_paragraphs),
+        modern_english_paragraphs=list(record.modern_english_paragraphs),
         toki_pona_paragraphs=tp_paragraphs,
+        dropped_paragraph_indices=list(dropped_indices),
+        proper_noun_map=dict(record.proper_noun_map),
+        translator_model=str(model_name),
         token_count=token_count,
     )
     return StoryTranslationResult(

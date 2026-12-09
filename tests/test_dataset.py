@@ -146,3 +146,149 @@ def test_duplicate_story_id_and_leakage_verifier():
     b = _make_story("s2", "shared_fam")
     with pytest.raises(ValueError, match="tale_family_id leakage"):
         verify_zero_family_leakage([a], [b], [])
+
+
+def test_story_record_multilingual_alignment_and_backward_compat(tmp_path):
+    rec = StoryRecord(
+        story_id="dobsinsky_001",
+        tale_family_id="atu_700",
+        title="Janko Hraško",
+        region="central_europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_name="dobsinsky_povesti",
+        source_ref="archive:prostonrodniesl01dobgoog",
+        source_language="sk",
+        source_paragraphs=[
+            "Kde bolo, tam bolo, bol jeden chudobný človek.",
+            "Chlapček bol malý ako hrášok.",
+            "Jedného dňa sa vybral do sveta.",
+        ],
+        modern_english_paragraphs=[
+            "Once upon a time, there was a poor man.",
+            "The little boy was as small as a pea.",
+            "One day he set out into the world.",
+        ],
+        toki_pona_paragraphs=[
+            "tenpo pini la, jan pi mani ala li lon.",
+            "tenpo suno wan la, ona li tawa ma ante.",
+        ],
+        dropped_paragraph_indices=[1],
+        proper_noun_map={"Janko Hraško": "Janko Lasiko"},
+        translator_model="gpt-6.1-terra",
+        token_count=20,
+    )
+
+    out_file = tmp_path / "sk_stories.jsonl"
+    save_jsonl([rec], out_file)
+    loaded = load_jsonl(out_file)
+    assert loaded == [rec]
+
+    assert rec.translation_input_paragraphs() == rec.modern_english_paragraphs
+    assert rec.text("modern_english") == "\n".join(rec.modern_english_paragraphs)
+    assert rec.aligned_pairs() == [
+        (
+            "Once upon a time, there was a poor man.",
+            "tenpo pini la, jan pi mani ala li lon.",
+        ),
+        (
+            "One day he set out into the world.",
+            "tenpo suno wan la, ona li tawa ma ante.",
+        ),
+    ]
+    assert rec.aligned_pairs(source_field="source") == [
+        (
+            "Kde bolo, tam bolo, bol jeden chudobný človek.",
+            "tenpo pini la, jan pi mani ala li lon.",
+        ),
+        (
+            "Jedného dňa sa vybral do sveta.",
+            "tenpo suno wan la, ona li tawa ma ante.",
+        ),
+    ]
+
+    # Backward-compatible loading of legacy JSONL dict without new fields
+    legacy_dict = {
+        "story_id": "legacy_001",
+        "tale_family_id": "fam_legacy",
+        "title": "Legacy Tale",
+        "region": "europe",
+        "era": "19th_century",
+        "source_license": "public_domain",
+        "source_paragraphs": ["Once upon a time."],
+    }
+    legacy = StoryRecord.from_dict(legacy_dict)
+    assert legacy.source_language == "en"
+    assert legacy.source_ref == ""
+    assert legacy.modern_english_paragraphs == []
+    assert legacy.dropped_paragraph_indices == []
+    assert legacy.proper_noun_map == {}
+    assert legacy.translator_model == ""
+    assert legacy.translation_input_paragraphs() == ["Once upon a time."]
+
+
+def test_story_record_validation_catches_bad_language_and_misalignment():
+    bad_lang = StoryRecord(
+        story_id="s_lang",
+        tale_family_id="fam_1",
+        title="Bad Lang",
+        region="europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_language="  ",
+    )
+    with pytest.raises(ValueError, match="source_language"):
+        bad_lang.validate_metadata()
+
+    bad_mod_len = StoryRecord(
+        story_id="s_mod",
+        tale_family_id="fam_1",
+        title="Mod Len",
+        region="europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_paragraphs=["p0", "p1"],
+        modern_english_paragraphs=["m0"],
+    )
+    with pytest.raises(ValueError, match="modern_english_paragraphs length"):
+        bad_mod_len.validate_metadata()
+
+    bad_drop_oob = StoryRecord(
+        story_id="s_oob",
+        tale_family_id="fam_1",
+        title="Drop OOB",
+        region="europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_paragraphs=["p0", "p1"],
+        dropped_paragraph_indices=[2],
+    )
+    with pytest.raises(ValueError, match="out of range"):
+        bad_drop_oob.validate_metadata()
+
+    bad_drop_dup = StoryRecord(
+        story_id="s_dup",
+        tale_family_id="fam_1",
+        title="Drop Dup",
+        region="europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_paragraphs=["p0", "p1"],
+        dropped_paragraph_indices=[0, 0],
+    )
+    with pytest.raises(ValueError, match="Duplicate index"):
+        bad_drop_dup.validate_metadata()
+
+    bad_tp_align = StoryRecord(
+        story_id="s_align",
+        tale_family_id="fam_1",
+        title="TP Align",
+        region="europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_paragraphs=["p0", "p1", "p2"],
+        toki_pona_paragraphs=["jan li lon."],
+        dropped_paragraph_indices=[1],
+    )
+    with pytest.raises(ValueError, match="alignment mismatch"):
+        bad_tp_align.validate_metadata()

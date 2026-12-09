@@ -30,8 +30,14 @@ class StoryRecord:
     era: str
     source_license: str
     source_name: str = ""
+    source_ref: str = ""
+    source_language: str = "en"
     source_paragraphs: list[str] = field(default_factory=list)
+    modern_english_paragraphs: list[str] = field(default_factory=list)
     toki_pona_paragraphs: list[str] = field(default_factory=list)
+    dropped_paragraph_indices: list[int] = field(default_factory=list)
+    proper_noun_map: dict[str, str] = field(default_factory=dict)
+    translator_model: str = ""
     token_count: int = 0
     gold_checked: bool = False
 
@@ -43,20 +49,85 @@ class StoryRecord:
             "region",
             "era",
             "source_license",
+            "source_language",
         ):
             val = getattr(self, attr)
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(
                     f"StoryRecord.{attr} must be a non-empty string, got {val!r}"
                 )
+        if (
+            self.source_paragraphs
+            and self.modern_english_paragraphs
+            and len(self.modern_english_paragraphs) != len(self.source_paragraphs)
+        ):
+            raise ValueError(
+                f"StoryRecord.modern_english_paragraphs length "
+                f"({len(self.modern_english_paragraphs)}) must match "
+                f"source_paragraphs length ({len(self.source_paragraphs)})"
+            )
+        if self.dropped_paragraph_indices:
+            seen: set[int] = set()
+            inputs = self.translation_input_paragraphs()
+            for idx in self.dropped_paragraph_indices:
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+                    raise ValueError(
+                        f"StoryRecord.dropped_paragraph_indices must contain non-negative ints, got {idx!r}"
+                    )
+                if idx in seen:
+                    raise ValueError(
+                        f"Duplicate index in StoryRecord.dropped_paragraph_indices: {idx}"
+                    )
+                if inputs and idx >= len(inputs):
+                    raise ValueError(
+                        f"StoryRecord.dropped_paragraph_indices index {idx} out of range for {len(inputs)} paragraphs"
+                    )
+                seen.add(idx)
+            if inputs and self.toki_pona_paragraphs:
+                expected_tp = len(inputs) - len(seen)
+                if len(self.toki_pona_paragraphs) != expected_tp:
+                    raise ValueError(
+                        f"StoryRecord paragraph alignment mismatch: {len(inputs)} input paragraphs "
+                        f"minus {len(seen)} dropped != {len(self.toki_pona_paragraphs)} toki_pona_paragraphs"
+                    )
+
+    def translation_input_paragraphs(self) -> list[str]:
+        """Return modern_english_paragraphs if populated, otherwise source_paragraphs."""
+        if self.modern_english_paragraphs:
+            return self.modern_english_paragraphs
+        return self.source_paragraphs
+
+    def aligned_pairs(self, source_field: str = "auto") -> list[tuple[str, str]]:
+        """Return 1-to-1 (english/source, toki_pona) paragraph pairs accounting for dropped indices."""
+        if source_field == "auto":
+            src_paras = self.translation_input_paragraphs()
+        elif source_field == "modern_english":
+            src_paras = self.modern_english_paragraphs
+        elif source_field == "source":
+            src_paras = self.source_paragraphs
+        else:
+            raise ValueError(
+                f"Unsupported source_field {source_field!r}; expected 'auto', 'modern_english', or 'source'"
+            )
+
+        dropped = set(self.dropped_paragraph_indices)
+        kept_src = [p for idx, p in enumerate(src_paras) if idx not in dropped]
+        if len(kept_src) != len(self.toki_pona_paragraphs):
+            raise ValueError(
+                f"Cannot align {len(kept_src)} surviving {source_field!r} paragraphs "
+                f"with {len(self.toki_pona_paragraphs)} toki_pona_paragraphs"
+            )
+        return list(zip(kept_src, self.toki_pona_paragraphs))
 
     def text(self, text_field: str = "toki_pona") -> str:
         if text_field == "toki_pona":
             return "\n".join(self.toki_pona_paragraphs)
+        if text_field == "modern_english":
+            return "\n".join(self.modern_english_paragraphs)
         if text_field == "source":
             return "\n".join(self.source_paragraphs)
         raise ValueError(
-            f"Unsupported text_field {text_field!r}; expected 'toki_pona' or 'source'"
+            f"Unsupported text_field {text_field!r}; expected 'toki_pona', 'modern_english', or 'source'"
         )
 
     def to_dict(self) -> dict:
@@ -65,6 +136,7 @@ class StoryRecord:
 
     @classmethod
     def from_dict(cls, data: dict) -> StoryRecord:
+        raw_noun_map = data.get("proper_noun_map") or {}
         record = cls(
             story_id=str(data["story_id"]),
             tale_family_id=str(data["tale_family_id"]),
@@ -73,8 +145,18 @@ class StoryRecord:
             era=str(data["era"]),
             source_license=str(data["source_license"]),
             source_name=str(data.get("source_name", "")),
+            source_ref=str(data.get("source_ref", "")),
+            source_language=str(data.get("source_language", "en")),
             source_paragraphs=[str(p) for p in data.get("source_paragraphs", [])],
+            modern_english_paragraphs=[
+                str(p) for p in data.get("modern_english_paragraphs", [])
+            ],
             toki_pona_paragraphs=[str(p) for p in data.get("toki_pona_paragraphs", [])],
+            dropped_paragraph_indices=[
+                int(i) for i in data.get("dropped_paragraph_indices", [])
+            ],
+            proper_noun_map={str(k): str(v) for k, v in raw_noun_map.items()},
+            translator_model=str(data.get("translator_model", "")),
             token_count=int(data.get("token_count", 0)),
             gold_checked=bool(data.get("gold_checked", False)),
         )
@@ -244,6 +326,9 @@ def _record_weight(rec: StoryRecord, weight_by: str) -> int:
         tp_words = len(_normalized_words(rec.text("toki_pona")))
         if tp_words > 0:
             return tp_words
+        mod_words = len(_normalized_words(rec.text("modern_english")))
+        if mod_words > 0:
+            return mod_words
         return max(1, len(_normalized_words(rec.text("source"))))
     raise ValueError(
         f"Unsupported weight_by {weight_by!r}; expected 'tokens' or 'stories'"

@@ -36,7 +36,9 @@ class MockTranslatorClient:
             if isinstance(r, LLMResponse)
             else LLMResponse(
                 text=r,
-                usage=TokenUsage(prompt_tokens=100, cached_tokens=80, completion_tokens=20),
+                usage=TokenUsage(
+                    prompt_tokens=100, cached_tokens=80, completion_tokens=20
+                ),
             )
             for r in responses
         ]
@@ -131,7 +133,9 @@ def test_first_pass_translation_success(validator):
     assert res.errors == []
     assert res.toki_pona_text == "tenpo pini suli la, jan lili li lon ma kasi suli."
     assert res.token_count == len(validator.tokenizer.encode(res.toki_pona_text))
-    assert res.usage == TokenUsage(prompt_tokens=100, cached_tokens=80, completion_tokens=20)
+    assert res.usage == TokenUsage(
+        prompt_tokens=100, cached_tokens=80, completion_tokens=20
+    )
     assert len(client.calls) == 1
     assert client.calls[0][0]["role"] == "system"
     assert client.calls[0][0]["content"] == build_system_prompt(validator.tokenizer)
@@ -155,7 +159,9 @@ def test_auto_repair_recovers_from_lark_grammar_error(validator):
     assert res.attempts == 2
     assert res.toki_pona_text == "mi moku."
     assert res.errors == []
-    assert res.usage == TokenUsage(prompt_tokens=200, cached_tokens=160, completion_tokens=40)
+    assert res.usage == TokenUsage(
+        prompt_tokens=200, cached_tokens=160, completion_tokens=40
+    )
 
     # Verify the second call kept the static system prompt and appended exact lark diagnostics
     assert len(client.calls) == 2
@@ -291,6 +297,67 @@ def test_translate_story_populates_record_context_and_stats(validator):
     assert combined.total_paragraphs == 6
     assert combined.valid_paragraphs == 4
     assert combined.usage.total_tokens == 1200
+    assert rec.dropped_paragraph_indices == [2]
+    assert rec.aligned_pairs() == [
+        (
+            "Once upon a time, Elena lived near a great forest.",
+            "tenpo pini suli la, meli lili Elena li lon poka pi ma kasi suli.",
+        ),
+        (
+            "I see the fire dragon near the castle.",
+            "mi lukin e akesi suli seli lon poka pi tomo kiwen suli.",
+        ),
+    ]
+
+
+def test_translate_story_uses_modern_english_proper_noun_map_and_model_name(validator):
+    story = StoryRecord(
+        story_id="sk_001",
+        tale_family_id="atu_700",
+        title="Janko Hraško",
+        region="central_europe",
+        era="19th_century",
+        source_license="public_domain",
+        source_name="dobsinsky_povesti",
+        source_ref="archive:prostonrodniesl01dobgoog",
+        source_language="sk",
+        source_paragraphs=[
+            "Kde bolo, tam bolo, žil Janko Hraško.",
+            "Tento odsek zlyhá.",
+        ],
+        modern_english_paragraphs=[
+            "Once upon a time, Janko Hrasko lived in a small village.",
+            "This paragraph fails validation.",
+        ],
+        proper_noun_map={"Janko Hrasko": "Janko Lasiko"},
+    )
+    client = MockTranslatorClient(
+        [
+            "tenpo pini suli la, jan Janko Lasiko li lon kulupu tomo lili.",
+            "jan li badword.",
+        ]
+    )
+    client.model = "gpt-6.1-terra"
+
+    res = translate_story(story, client, validator, max_retries=0)
+    rec = res.record
+
+    # Modern English paragraph + proper-noun map were sent in user prompt (static system prompt)
+    first_user_msg = client.calls[0][1]["content"]
+    assert "Once upon a time, Janko Hrasko lived in a small village." in first_user_msg
+    assert "Kde bolo" not in first_user_msg
+    assert "Janko Hrasko -> Janko Lasiko" in first_user_msg
+    assert client.calls[0][0]["content"] == build_system_prompt(validator.tokenizer)
+
+    # Output record tracks translator_model, dropped indices, and exact bilingual alignment
+    assert rec.translator_model == "gpt-6.1-terra"
+    assert rec.dropped_paragraph_indices == [1]
+    assert rec.aligned_pairs() == [
+        (
+            "Once upon a time, Janko Hrasko lived in a small village.",
+            "tenpo pini suli la, jan Janko Lasiko li lon kulupu tomo lili.",
+        )
+    ]
 
 
 def test_back_translate_helper():
@@ -298,7 +365,9 @@ def test_back_translate_helper():
         [
             LLMResponse(
                 text="A great king lived in a stone castle.",
-                usage=TokenUsage(prompt_tokens=60, cached_tokens=0, completion_tokens=12),
+                usage=TokenUsage(
+                    prompt_tokens=60, cached_tokens=0, completion_tokens=12
+                ),
             )
         ]
     )
@@ -306,7 +375,10 @@ def test_back_translate_helper():
     assert resp.text == "A great king lived in a stone castle."
     assert resp.usage.prompt_tokens == 60
     assert resp.usage.completion_tokens == 12
-    assert client.calls[0][0] == {"role": "system", "content": BACK_TRANSLATE_SYSTEM_PROMPT}
+    assert client.calls[0][0] == {
+        "role": "system",
+        "content": BACK_TRANSLATE_SYSTEM_PROMPT,
+    }
     assert client.calls[0][1] == {
         "role": "user",
         "content": "jan lawa suli li lon tomo kiwen suli.",
@@ -366,4 +438,6 @@ def test_openai_compatible_client_offline_and_usage_tracking(monkeypatch):
 
     # Missing prompt_tokens_details defaults cached_tokens cleanly to 0
     bare_usage = _extract_usage(SimpleNamespace(prompt_tokens=50, completion_tokens=10))
-    assert bare_usage == TokenUsage(prompt_tokens=50, cached_tokens=0, completion_tokens=10)
+    assert bare_usage == TokenUsage(
+        prompt_tokens=50, cached_tokens=0, completion_tokens=10
+    )
